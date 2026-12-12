@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.17.0
+
+- Texts and picture messages now really copy. Android only lets the default SMS app add messages, so TRANSLTR includes a small helper app (`android/sms-helper`, GPL-3.0) that it installs on the new phone, makes the SMS app for the minute it takes, then removes, putting your own SMS app back. Picture messages keep their photos, text and group chat.
+- If a message copy is cut short, the next Transfer or `transltr-check` puts the SMS app back and removes the helper.
+- `transltr-check --exercise` rehearses the SMS app switch without adding any messages.
+- Fix: 0.16.0's package left out `personal.py`, so the installed app would fail when copying contacts and the rest.
+
+
 ## 0.16.0
 
 - One Transfer now moves everything it can, like Smart Switch: your chosen files, then contacts, call history, calendars, text messages and apps, phone to phone. Each has a tick box under **Also move**, ticked to begin with.

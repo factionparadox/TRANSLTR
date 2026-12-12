@@ -59,6 +59,9 @@ class RehearsalTests(unittest.TestCase):
         (cam / "big.mp4").write_bytes(os.urandom(9 * 1024 * 1024))
         (cam / "small.jpg").write_bytes(os.urandom(5000))
         self.adb = USBADB(str(self.phones.adb))
+        env = patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.phones.base / "config")})
+        env.start()
+        self.addCleanup(env.stop)
 
     def run_check(self, answer):
         out = io.StringIO()
@@ -72,9 +75,14 @@ class RehearsalTests(unittest.TestCase):
 
     def test_full_rehearsal(self):
         before = sorted((p, p.read_bytes()) for p in self.phones.sdcard("S").rglob("*") if p.is_file())
-        code, out = self.run_check("y")
+        code, out = self.run_check("yy")
         self.assertEqual(code, 0, out)
         self.assertIn("file dates can be restored", out)
+        self.assertIn("PASS: the helper became the SMS app", out)
+        self.assertIn("PASS: com.android.messaging is the SMS app again", out)
+        self.assertNotIn(
+            "io.github.factionparadox.transltr.sms", (self.phones.base / "F/phone/packages").read_text()
+        )
         self.assertNotIn("big.mp4", out)  # personal file names are never printed
         after = sorted((p, p.read_bytes()) for p in self.phones.sdcard("S").rglob("*") if p.is_file())
         self.assertEqual(before, after)

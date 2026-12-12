@@ -1,16 +1,24 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Contacts, call history, calendars and text messages copied between fake phones
-through Android's `content` command (faked in tests/fakephone/content.py)."""
+"""Contacts, call history, calendars, text and picture messages copied between
+fake phones through Android's `content` command (faked in tests/fakephone/content.py)
+and TRANSLTR's message helper (faked in tests/fakephone/smshelper.py)."""
 
+import base64
+import os
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
+import texts
 from engine import USBADB
 from fakephone import FakePhones, available
 from personal import copy_personal, summary_line
 
 NOTE = "Line one, with comma\nline two: colon 'quote' $HOME `x` \\ end"
+PHOTO = os.urandom(70000)
+ALL = ["contacts", "calls", "calendars", "messages"]
 
 
 @unittest.skipUnless(available(), "needs mksh, toybox and unshare")
@@ -18,6 +26,9 @@ class Personal(unittest.TestCase):
     def setUp(self):
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
+        env = patch.dict(os.environ, {"XDG_CONFIG_HOME": str(Path(t.name) / "config")})
+        env.start()
+        self.addCleanup(env.stop)
         self.phones = FakePhones(Path(t.name))
         self.phones.add("S", "samsung", "SM-S921Q", "e1s")
         self.phones.add("F", "Fairphone", "Fairphone 6", "FP6")
@@ -93,25 +104,76 @@ class Personal(unittest.TestCase):
                 }
             ],
         )
-        self.before = {
-            t: self.phones.provider("S", t)
-            for t in (
-                "com.android.contacts/raw_contacts",
-                "com.android.contacts/data",
-                "call_log/calls",
-                "com.android.calendar/events",
-                "sms",
-            )
-        }
+        # A received picture message in a group chat, with a caption and a photo.
+        p(
+            "S",
+            "mms",
+            [
+                {
+                    "msg_box": 1,
+                    "date": 1700000500,
+                    "thread_id": 7,
+                    "read": 1,
+                    "sub": "Gig pics",
+                    "m_type": 132,
+                    "m_id": "abc@mms",
+                    "ct_t": "application/vnd.wap.multipart.related",
+                }
+            ],
+        )
+        p(
+            "S",
+            "mms/addr",
+            [
+                {"msg_id": 1, "address": "+447700900123", "type": 137, "charset": 106},
+                {"msg_id": 1, "address": "+447700900999", "type": 151, "charset": 106},
+                {"msg_id": 1, "address": "+447700900555", "type": 151, "charset": 106},
+            ],
+        )
+        p(
+            "S",
+            "mms/part",
+            [
+                {"mid": 1, "seq": -1, "ct": "application/smil", "text": "<smil/>"},
+                {"mid": 1, "seq": 0, "ct": "text/plain", "chset": 106, "text": "Kino, Moscow, 1988"},
+                {
+                    "mid": 1,
+                    "seq": 0,
+                    "ct": "image/jpeg",
+                    "name": "gig.jpg",
+                    "_data": "/data/parts/PART_3",
+                    "_bin": base64.b64encode(PHOTO).decode(),
+                },
+            ],
+        )
+        p("S", "mms-sms/conversations", [{"recipient_ids": "1 2"}] * 7)
+        p("S", "mms-sms/canonical-addresses", [{"address": "+447700900123"}, {"address": "+447700900555"}])
+        tables = (
+            "com.android.contacts/raw_contacts",
+            "com.android.contacts/data",
+            "call_log/calls",
+            "com.android.calendar/events",
+            "sms",
+            "mms",
+            "mms/part",
+        )
+        self.before = {t: self.phones.provider("S", t) for t in tables}
 
     def copy(self):
-        return copy_personal(self.adb, "S", "F", ["contacts", "calls", "calendars", "messages"])
+        return copy_personal(self.adb, "S", "F", ALL)
+
+    def assertHelperGone(self):
+        root = self.phones.base / "F/phone"
+        self.assertEqual((root / "sms_role").read_text().strip(), "com.android.messaging")
+        self.assertNotIn(texts.PACKAGE, (root / "packages").read_text())
+        self.assertFalse(texts.pending_file("F").exists())
+        self.assertFalse((self.phones.sdcard("F") / "Android/data" / texts.PACKAGE).exists())
 
     def test_everything_copied_exactly(self):
         results = self.copy()
         self.assertEqual(
             {k: r["copied"] for k, r in results.items()},
-            {"contacts": 2, "calls": 2, "calendars": 2, "messages": 1},
+            {"contacts": 2, "calls": 2, "calendars": 2, "messages": 2},
         )
         data = self.phones.provider("F", "com.android.contacts/data")
         self.assertIn(NOTE, [d.get("data1") for d in data])  # commas, newlines, quotes, $, backslash
@@ -124,27 +186,71 @@ class Personal(unittest.TestCase):
         self.assertEqual((reminder["event_id"], reminder["minutes"]), (events["Dentist, 3pm"]["_id"], 30))
         (sms,) = self.phones.provider("F", "sms")
         self.assertEqual(sms["body"], "Привет, how are you?\nok")
+        (mms,) = self.phones.provider("F", "mms")
+        self.assertEqual((mms["sub"], mms["m_id"], mms["date"]), ("Gig pics", "abc@mms", 1700000500))
+        self.assertEqual(mms["thread_id"], "+447700900123 +447700900555")  # the same group chat
+        self.assertEqual(len(self.phones.provider("F", "mms/addr")), 3)
+        parts = {p["ct"]: p for p in self.phones.provider("F", "mms/part")}
+        self.assertEqual(parts["text/plain"]["text"], "Kino, Moscow, 1988")
+        self.assertEqual(base64.b64decode(parts["image/jpeg"]["_bin"]), PHOTO)
+        self.assertEqual(parts["image/jpeg"]["name"], "gig.jpg")
+        self.assertHelperGone()
         # The old phone is only read.
         for table, rows in self.before.items():
             self.assertEqual(self.phones.provider("S", table), rows, table)
-        self.assertFalse([e for e in self.phones.log("S") if "content insert" in e[-1]])
+        log = [e[-1] if isinstance(e[-1], str) else str(e) for e in self.phones.log("S")]
+        self.assertFalse([e for e in log if "content insert" in e or "install" in e or " role " in e])
 
     def test_running_again_adds_nothing(self):
         self.copy()
         again = self.copy()
         self.assertEqual(
             {k: (r["copied"], r["already"]) for k, r in again.items()},
-            {"contacts": (0, 2), "calls": (0, 2), "calendars": (0, 2), "messages": (0, 1)},
+            {"contacts": (0, 2), "calls": (0, 2), "calendars": (0, 2), "messages": (0, 2)},
         )
         self.assertEqual(len(self.phones.provider("F", "com.android.contacts/raw_contacts")), 2)
         self.assertEqual(len(self.phones.provider("F", "com.android.calendar/calendars")), 1)
+        self.assertEqual(len(self.phones.provider("F", "mms")), 1)
 
-    def test_phone_that_only_lets_its_sms_app_write_messages(self):
-        (self.phones.base / "F/phone/sms_blocked").write_text("")
+    def test_phone_that_wont_switch_sms_app(self):
+        (self.phones.base / "F/phone/role_blocked").write_text("")
         results = self.copy()
         self.assertEqual(results["messages"]["status"], "not copied")
-        self.assertIn("SMS app", summary_line(results["messages"]))
+        self.assertIn("wouldn't let", summary_line(results["messages"]))
         self.assertEqual(results["contacts"]["copied"], 2)  # the others still go across
+        self.assertEqual(self.phones.provider("F", "sms"), [])
+        self.assertHelperGone()
+
+    def test_messages_go_in_several_batches(self):
+        with patch.object(texts, "BATCH_BYTES", 300):
+            r = texts.copy_messages(self.adb, "S", "F")
+        self.assertEqual((r["copied"], r["failed"]), (2, 0))
+        self.assertEqual(len(self.phones.provider("F", "mms/part")), 3)
+        self.assertHelperGone()
+
+    def test_run_cut_short_is_tidied_up_next_time(self):
+        # As if the cable came out with the helper still the SMS app.
+        with patch.object(texts, "restore", lambda *a, **k: None):
+            texts.copy_messages(self.adb, "S", "F")
+        self.assertEqual((self.phones.base / "F/phone/sms_role").read_text().strip(), texts.PACKAGE)
+        self.assertTrue(texts.recover(self.adb, "F"))
+        self.assertHelperGone()
+        self.assertFalse(texts.recover(self.adb, "F"))
+
+    def test_messages_the_helper_rejects_are_counted(self):
+        bad = [{"kind": "sms", "body": "no address"}, {"kind": "mms", "mms": {"msg_box": 1, "date": 5}}]
+        with patch.object(texts, "read_sms", lambda adb, s: bad[:1]), patch.object(
+            texts, "read_mms", lambda *a: (bad[1:], 0)
+        ):
+            r = texts.copy_messages(self.adb, "S", "F")
+        self.assertEqual((r["copied"], r["failed"]), (0, 2))
+        self.assertIn("could not be added", summary_line(dict(r, status="partly copied")))
+        self.assertHelperGone()
+
+    def test_real_helper_app_is_packaged(self):
+        with zipfile.ZipFile(texts.HELPER) as z:
+            self.assertEqual(z.read("package.txt").decode().strip(), texts.PACKAGE)
+            self.assertIn("classes.dex", z.namelist())
 
 
 if __name__ == "__main__":

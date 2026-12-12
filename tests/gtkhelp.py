@@ -8,6 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+os.environ["XDG_CONFIG_HOME"] = __import__("tempfile").mkdtemp(prefix="transltr-test-config-")
 os.environ.setdefault("GSK_RENDERER", "cairo")  # no GPU needed under Xvfb
 os.environ.setdefault("GDK_BACKEND", "x11")
 

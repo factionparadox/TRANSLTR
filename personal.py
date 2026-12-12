@@ -60,8 +60,6 @@ EVENT_COLUMNS = [
     "deleted",
 ]
 EVENT_INTEGERS = {"dtstart", "dtend", "allDay", "availability"}
-SMS_COLUMNS = ["address", "date", "date_sent", "type", "read", "seen", "status", "subject", "body"]
-SMS_INTEGERS = {"date", "date_sent", "type", "read", "seen", "status"}
 LOCAL_CALENDAR = "TRANSLTR"
 
 
@@ -313,37 +311,16 @@ def copy_calendars(adb, source, target, report=lambda s: None):
 
 
 def copy_messages(adb, source, target, report=lambda s: None):
-    messages = list(query(adb, source, "content://sms", SMS_COLUMNS, required=4).values())
-    key = lambda r: (r.get("address"), r.get("date"), r.get("type"), r.get("body"))
-    existing = {
-        key(r) for r in query(adb, target, "content://sms", ["address", "date", "type", "body"]).values()
-    }
-    todo = [m for m in messages if key(m) not in existing]
-    report(f"Text messages: {len(messages)} on the old phone, {len(messages) - len(todo)} already there.")
-    done = failed = 0
-    for i in range(0, len(todo), BATCH):
-        lines = [
-            f"{insert('content://sms', m, SMS_INTEGERS)} >/dev/null 2>&1 && echo OK || echo FAIL"
-            for m in todo[i : i + BATCH]
-        ]
-        ok, bad = run_script(adb, target, lines)
-        done += ok
-        failed += bad
-        if i == 0 and todo:
-            # Android quietly ignores message writes from anything but the default SMS app.
-            if len(query(adb, target, "content://sms", ["date"])) <= len(existing):
-                raise MigrationError(
-                    "The new phone only accepts text messages from its SMS app. "
-                    "Use Contacts, messages & more… → SMS and MMS instead."
-                )
-    return {"found": len(messages), "copied": done, "already": len(messages) - len(todo), "failed": failed}
+    from texts import copy_messages as copy  # texts uses query() from here
+
+    return copy(adb, source, target, report)
 
 
 CATEGORIES = {
     "contacts": ("Contacts", copy_contacts),
     "calls": ("Call history", copy_calls),
     "calendars": ("Calendars", copy_calendars),
-    "messages": ("Text messages", copy_messages),
+    "messages": ("Texts & picture messages", copy_messages),
 }
 
 
@@ -373,4 +350,8 @@ def summary_line(r):
         text += f", {r['already']} were already there"
     if r["failed"]:
         text += f", {r['failed']} could not be added"
+        if r.get("problem"):
+            text += f" ({r['problem'][:120]})"
+    if r.get("note"):
+        text += f"; {r['note']}"
     return text

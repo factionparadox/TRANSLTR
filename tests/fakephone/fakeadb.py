@@ -166,6 +166,11 @@ def install(serial, args):
         package = z.read("package.txt").decode().strip()
     with State() as s:
         packages = s.phones[serial].setdefault("packages", {})
+        # `pm uninstall` on the phone only edits the phone's own list.
+        listed = (root / "phone" / "packages").read_text().split("\n")
+        present = {line.split(" ", 1)[0] for line in listed if line}
+        for gone in set(packages) - present:
+            del packages[gone]
         if package in packages and "-R" in args:
             print("Failure [INSTALL_FAILED_ALREADY_EXISTS]")
             return

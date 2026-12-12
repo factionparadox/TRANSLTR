@@ -81,13 +81,16 @@ with tempfile.TemporaryDirectory() as t:
         "Contacts: 1 copied",
         "Call history: 1 copied",
         "Calendars: 1 copied",
-        "Text messages: 1 copied",
+        "Texts & picture messages: 1 copied",
         "Apps: 1 installed",
     ):
         assert line in summary, summary + "\n" + app.log_text()
     assert (phones.sdcard(F) / "DCIM/Camera/a.jpg").exists()
     assert phones.provider(F, "com.android.contacts/data")[0]["data1"] == "Viktor Tsoi"
     assert "org.example.notes" in phones.get(F)["packages"]
+    assert phones.provider(F, "sms")[0]["body"] == "hi"
+    assert (phones.base / F / "phone/sms_role").read_text().strip() == "com.android.messaging"
+    assert "transltr.sms" not in (phones.base / F / "phone/packages").read_text()
     root.destroy()
     print(
         "GUI everything smoke passed: files, contacts, calls, calendar, messages and apps in one Transfer; To never becomes the Samsung."

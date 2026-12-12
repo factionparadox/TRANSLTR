@@ -8,9 +8,11 @@ root=$(cd "$root" && pwd -P)
 [ "$root" != / ] || exit 2
 cd "$(dirname "$0")/.."
 install -d "$root/usr/bin" "$root/usr/share/transltr" "$root/usr/share/applications" "$root/usr/share/icons/hicolor/scalable/apps" "$root/usr/share/doc/transltr" "$root/usr/share/licenses/transltr"
-for f in desktop.py engine.py migrate.py extensions.py structured.py resume.py source_backup.py chunks.py message_archive.py export_compare.py reconnect.py app_metadata.py vault.py hardware_check.py; do
+for f in desktop.py engine.py migrate.py extensions.py structured.py resume.py source_backup.py chunks.py message_archive.py export_compare.py reconnect.py app_metadata.py vault.py hardware_check.py personal.py texts.py; do
   install -m 644 "$f" "$root/usr/share/transltr/$f"
 done
+install -d "$root/usr/share/transltr/android"
+install -m 644 android/transltr-sms-helper.apk "$root/usr/share/transltr/android/transltr-sms-helper.apk"
 install -m 755 packaging/transltr "$root/usr/bin/transltr"
 install -m 755 packaging/transltr-check "$root/usr/bin/transltr-check"
 install -m 644 packaging/io.github.factionparadox.Transltr.desktop "$root/usr/share/applications/io.github.factionparadox.Transltr.desktop"

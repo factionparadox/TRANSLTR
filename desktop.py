@@ -30,6 +30,7 @@ from resume import resume_restore  # noqa: E402
 from source_backup import phone_entries, source_backup  # noqa: E402
 from structured import ADAPTERS, list_exports, transfer_export  # noqa: E402
 from personal import copy_personal, summary_line  # noqa: E402
+import texts  # noqa: E402
 from vault import Vault, VaultError  # noqa: E402
 
 APP_ID = "io.github.factionparadox.Transltr"
@@ -46,11 +47,11 @@ Two-factor codes: if you use Google Authenticator or another code app, move the 
 
 Photos kept only in Google Photos: anything backed up and then removed from the phone is no longer on it. Download it with Google Takeout (takeout.google.com) and copy it into Pictures.
 
-Google account data: Contacts, Calendar, Keep, Drive, saved passwords (export from Google Password Manager) and Gmail live in your Google account. Takeout downloads all of them.
+Google account data: contacts, calls and calendars stored on the phone move with Transfer, but Keep, Drive, saved passwords (export from Google Password Manager) and Gmail live in your Google account. Takeout downloads all of them.
 
 Samsung apps: export Samsung Notes (share or save as PDF/text into Documents) and Samsung Health before leaving. Samsung Cloud data is not on the phone.
 
-Chats: WhatsApp and Signal have their own phone-to-phone transfer. Telegram keeps chats online. SMS/MMS: use SMS Import / Export (Personal data & app backups).
+Chats: WhatsApp and Signal have their own phone-to-phone transfer. Telegram keeps chats online. Text and picture messages move with Transfer.
 
 Banking and payment apps: expect to sign in and re-register on the new phone. Cards in Google Wallet or Samsung Wallet do not move.
 
@@ -62,7 +63,7 @@ EXTRAS = (
     ("contacts", "Contacts"),
     ("calls", "Call history"),
     ("calendars", "Calendars"),
-    ("messages", "Text messages"),
+    ("messages", "Texts & picture messages"),
     ("apps", "Apps"),
 )
 DEFAULT_FOLDERS = ("DCIM", "Pictures", "Movies", "Music", "Documents", "Download", "Recordings")
@@ -357,7 +358,7 @@ class App:
         window.set_icon_name("transltr")
         window.connect("close-request", self.on_close)
         header = Gtk.HeaderBar()
-        header.set_title_widget(label("TRANSLTR · v0.16.0", "heading", wrap=False))
+        header.set_title_widget(label("TRANSLTR · v0.17.0", "heading", wrap=False))
         window.set_titlebar(header)
         self.help_button = button("How to connect", lambda: inform(self.window, "Phone preparation", HELP))
         header.pack_end(self.help_button)
@@ -1127,6 +1128,10 @@ class App:
                         session=journal,
                         **options,
                     )
+                try:  # an earlier message copy that was cut short: put the SMS app back first
+                    texts.recover(self.adb, dst.serial, log)
+                except Exception as e:
+                    log(str(e))
                 if extras:
                     self.q.put(("phase", f"Step {steps} of {steps} · Copying your {self.extras_text()}"))
                     prog(0, 1)
@@ -2012,7 +2017,7 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     path = setup_logging()
-    say(f"TRANSLTR 0.16.0 starting. Log: {path}")
+    say(f"TRANSLTR 0.17.0 starting. Log: {path}")
     GLib.set_prgname("transltr")
     application = Gtk.Application(application_id=APP_ID, flags=Gio.ApplicationFlags.NON_UNIQUE)
     state = {}

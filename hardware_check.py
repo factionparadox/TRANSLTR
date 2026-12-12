@@ -33,6 +33,7 @@ from chunks import (
 )
 from engine import USBADB, MigrationError, default_pair
 from personal import query
+import texts
 from source_backup import index, list_files, pull_many, read_range
 
 NAME = "transltr-hardware-fixture.bin"
@@ -194,6 +195,25 @@ def exercise_target(adb, target):
     print("Test folder kept so you can look at it:", folder)
 
 
+def exercise_messages(adb, target):
+    print(
+        "Text messages need TRANSLTR's helper app to be the new phone's SMS app for a moment. This installs it, "
+        "makes it the SMS app, checks it works, then puts your SMS app back and uninstalls it. "
+        "No messages are added."
+    )
+    if not confirm("Continue?"):
+        print("SKIPPED: message helper rehearsal.")
+        return
+    old = texts.role_holder(adb, target)
+    print(f"Your SMS app now: {old or 'none set'}")
+    with texts.Helper(adb, target, print) as h:
+        h.add("empty.jsonl", b"")
+        print("PASS: the helper became the SMS app and can read files TRANSLTR gives it.")
+    if texts.role_holder(adb, target) != old:
+        raise MigrationError("The SMS app wasn't put back. Set it in Settings → Apps → Default apps.")
+    print(f"PASS: {old or 'the original setting'} is the SMS app again and the helper is uninstalled.")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--exercise", action="store_true", help="also rehearse a transfer (see above)")
@@ -202,10 +222,13 @@ def main():
     try:
         adb = USBADB(a.adb)
         source, target = probe(adb)
+        if texts.recover(adb, target, print):
+            print("PASS: tidied up after an earlier message copy that was cut short.")
         check_personal(adb, source)
         if a.exercise:
             exercise_source(adb, source)
             exercise_target(adb, target)
+            exercise_messages(adb, target)
         return 0
     except (MigrationError, OSError, EOFError) as e:
         print("NOT PASSED:", e)

@@ -63,8 +63,54 @@ SCHEMA = {
         "uid2445",
     ],
     "com.android.calendar/reminders": ["event_id", "minutes", "method"],
-    "sms": ["address", "date", "date_sent", "type", "read", "seen", "status", "subject", "body"],
+    "sms": ["address", "date", "date_sent", "type", "read", "seen", "status", "subject", "body", "thread_id"],
+    "mms": [
+        "msg_box",
+        "date",
+        "thread_id",
+        "date_sent",
+        "read",
+        "seen",
+        "sub",
+        "sub_cs",
+        "ct_t",
+        "m_type",
+        "m_id",
+        "tr_id",
+        "m_cls",
+        "v",
+        "pri",
+        "m_size",
+        "exp",
+        "resp_st",
+        "st",
+        "d_rpt",
+        "rr",
+        "read_status",
+        "ct_l",
+        "text_only",
+    ],
+    "mms/addr": ["msg_id", "address", "type", "charset"],
+    "mms/part": [
+        "mid",
+        "seq",
+        "ct",
+        "name",
+        "chset",
+        "cid",
+        "cl",
+        "fn",
+        "cd",
+        "ctt_s",
+        "ctt_t",
+        "text",
+        "_data",
+    ],
+    "mms-sms/conversations": ["recipient_ids"],
+    "mms-sms/canonical-addresses": ["address"],
 }
+# content://mms/<id>/addr and content://mms/<id>/part are that message's rows of these tables.
+OWNED = {"addr": ("mms/addr", "msg_id"), "part": ("mms/part", "mid")}
 
 
 def fail(msg):
@@ -73,10 +119,21 @@ def fail(msg):
 
 
 def table_of(uri):
+    """(table, query parameters, the owning message's column and id or None, row id or None)"""
     m = re.match(r"content://([^?]+)(\?(.*))?$", uri)
-    if not m or m[1] not in SCHEMA:
+    if not m:
         fail(f"unknown uri {uri}")
-    return m[1], (m[3] or "")
+    path, params = m[1], (m[3] or "")
+    owned = re.fullmatch(r"mms/(\d+)/(addr|part)", path)
+    if owned:
+        table, col = OWNED[owned[2]]
+        return table, params, (col, owned[1]), None
+    single = re.fullmatch(r"(mms/part)/(\d+)", path)
+    if single:
+        return single[1], params, None, single[2]
+    if path not in SCHEMA:
+        fail(f"unknown uri {uri}")
+    return path, params, None, None
 
 
 def matches(row, where):
@@ -107,9 +164,20 @@ def main(args):
         else:
             opts[args[i]] = args[i + 1]
         i += 2
-    table, params = table_of(opts["--uri"])
+    table, params, owner, single = table_of(opts["--uri"])
     data = store.setdefault(table, {"next": 1, "rows": {}})
     columns = SCHEMA[table]
+    if owner:
+        clause = f"{owner[0]}={owner[1]}"
+        opts["--where"] = f"{opts['--where']} AND {clause}" if opts.get("--where") else clause
+    if command == "read":
+        row = data["rows"].get(single or "")
+        if row is None or "_bin" not in row:
+            fail(" no such file")
+        import base64
+
+        sys.stdout.buffer.write(base64.b64decode(row["_bin"]))
+        return
     if command == "query":
         projection = opts.get("--projection", "_id:" + ":".join(columns)).split(":")
         for col in projection:
@@ -133,8 +201,10 @@ def main(args):
             if col not in columns:
                 fail(f" no such column: {col}")
             row[col] = None if kind == "n" else (int(value) if kind in "il" else value)
-        if table == "sms" and os.path.exists("/phone/sms_blocked"):
-            return  # silently ignored, as Android does for apps that aren't the SMS app
+        if table in ("sms", "mms", "mms/addr", "mms/part"):
+            return  # silently ignored: Android only lets the default SMS app add messages
+        if owner:
+            row[owner[0]] = int(owner[1])
         if table == "com.android.contacts/raw_contacts" and "caller_is_syncadapter=true" not in params:
             row.pop("sync1", None)
         if table == "com.android.contacts/data" and str(row.get("raw_contact_id")) not in data_ids(store):

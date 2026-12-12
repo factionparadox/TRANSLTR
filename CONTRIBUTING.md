@@ -15,3 +15,7 @@ git push origin --tags
 ```
 
 The archive-reconstruction author is a placeholder for the reconstructed snapshots, not a claim about original authorship. The repository URL is the destination supplied by the project owner.
+
+## The message helper app
+
+`android/transltr-sms-helper.apk` is built from `android/sms-helper` and committed so that building TRANSLTR needs no Android tools. After changing the helper, rebuild it with `android/build-sms-helper.sh` (it lists the Debian/Ubuntu packages it needs) and commit the new APK. `tests/fakephone/smshelper.py` stands in for it on the test phones and must keep doing what `Import.java` does.

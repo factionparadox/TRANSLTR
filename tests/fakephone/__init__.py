@@ -22,7 +22,34 @@ echo
 """
 AM = """#!/usr/bin/mksh
 [ "$1" = get-current-user ] && { cat /phone/user; exit 0; }
+if [ "$1" = instrument ]; then
+  for a in "$@"; do last=$a; done
+  pkg=${last%%/*}
+  grep -q "^$pkg " /phone/packages || { echo "INSTRUMENTATION_STATUS: Error=Unable to find instrumentation info for: ComponentInfo{$last}"; echo "INSTRUMENTATION_STATUS_CODE: -1"; exit 1; }
+  shift
+  exec /phone/bin/smshelper "$@"
+fi
 echo "am: unsupported $*" >&2; exit 1
+"""
+# `cmd role`, for the default SMS app. /phone/role_blocked makes it refuse, as a
+# locked-down phone might.
+CMD = """#!/usr/bin/mksh
+[ "$1" = role ] || { echo "cmd: unsupported $1" >&2; exit 1; }
+shift; sub=$1; shift
+[ "$1" = --user ] && shift 2
+role=$1; pkg=$2
+[ "$role" = android.app.role.SMS ] || { echo "unknown role $role" >&2; exit 1; }
+if [ -e /phone/role_blocked ] && [ "$sub" != get-role-holders ]; then
+  echo "Exception occurred while executing: java.lang.SecurityException: not allowed" >&2; exit 255
+fi
+case $sub in
+  get-role-holders) [ -s /phone/sms_role ] && cat /phone/sms_role || echo ;;
+  add-role-holder) grep -q "^$pkg " /phone/packages || { echo "Unknown package $pkg" >&2; exit 255; }
+                   echo "$pkg" > /phone/sms_role ;;
+  remove-role-holder) [ "$(cat /phone/sms_role 2>/dev/null)" = "$pkg" ] && : > /phone/sms_role ;;
+  *) echo "cmd role: unsupported $sub" >&2; exit 1 ;;
+esac
+exit 0
 """
 PM = """#!/usr/bin/mksh
 cmd=$1; shift
@@ -40,6 +67,9 @@ case $cmd in
           [ "$name" = "$args" ] || continue
           for p in $paths; do echo "package:$p"; done; exit 0
         done < /phone/packages; exit 1 ;;
+  uninstall) grep -q "^$args " /phone/packages || { echo "Failure [DELETE_FAILED_INTERNAL_ERROR]"; exit 1; }
+             grep -v "^$args " /phone/packages > /phone/packages.new; mv /phone/packages.new /phone/packages
+             rm -rf "/storage/emulated/0/Android/data/$args"; echo Success ;;
   *) echo "pm: unsupported $cmd" >&2; exit 1 ;;
 esac
 """
@@ -107,7 +137,11 @@ class FakePhones:
         content = bindir / "content"
         content.write_text(f'#!/usr/bin/mksh\nexec {python} -I /phone/bin/content.py "$@"\n')
         content.chmod(0o755)
-        for name, body in (("getprop", GETPROP), ("am", AM), ("pm", PM)):
+        (bindir / "smshelper.py").write_text((HERE / "smshelper.py").read_text())
+        helper = bindir / "smshelper"
+        helper.write_text(f'#!/usr/bin/mksh\nexec {python} -I /phone/bin/smshelper.py "$@"\n')
+        helper.chmod(0o755)
+        for name, body in (("getprop", GETPROP), ("am", AM), ("pm", PM), ("cmd", CMD)):
             p = bindir / name
             p.write_text(body)
             p.chmod(p.stat().st_mode | stat.S_IEXEC)
@@ -120,6 +154,7 @@ class FakePhones:
         (root / "phone/props").write_text("".join(f"{k}={v}\n" for k, v in props.items()))
         (root / "phone/user").write_text("0\n")
         (root / "phone/packages").write_text("")
+        (root / "phone/sms_role").write_text("com.android.messaging\n")
         self._edit(
             serial,
             root=str(root),
@@ -130,6 +165,8 @@ class FakePhones:
             calls=0,
             packages={},
         )
+        # The phone's own SMS app, which TRANSLTR's message helper must hand back to.
+        self.add_app(serial, "com.android.messaging", third_party=False)
         for name, apks in (packages or {}).items():
             self.add_app(serial, name, apks)
         return root
