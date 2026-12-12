@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.14.0
+
+- Files are restored to the same folders they were in on the old phone (`DCIM/Camera`, `Music`, `Download`…), not into new `Migration-<id>` subfolders, so galleries, music players, playlists and app backup folders find them where they expect.
+- Still never overwrites: an identical file already on the new phone is left alone and counted as done; a different file with the same name is kept and the copy is saved alongside as `name (2).ext`, listed in the log.
+- Every destination is decided and saved in the journal before anything is written, so a resumed restore puts each file exactly where the first attempt planned to.
+- Unfinished restores started by an older version still resume into their Migration folders.
+- The folder-copy modes under Advanced are unchanged.
+
+
 ## 0.13.1
 
 - Fix: TRANSLTR could start and disappear without a word. The main window now opens first and the vault question appears on top of it; closing that question says so in the terminal instead of vanishing.

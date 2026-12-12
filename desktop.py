@@ -348,7 +348,7 @@ class App:
         window.set_icon_name("transltr")
         window.connect("close-request", self.on_close)
         header = Gtk.HeaderBar()
-        header.set_title_widget(label("TRANSLTR · v0.13.1", "heading", wrap=False))
+        header.set_title_widget(label("TRANSLTR · v0.14.0", "heading", wrap=False))
         window.set_titlebar(header)
         self.help_button = button("How to connect", lambda: inform(self.window, "Phone preparation", HELP))
         header.pack_end(self.help_button)
@@ -492,7 +492,7 @@ class App:
         self.layouts = []
         first = None
         for text, value in (
-            ("Resumable, standard folders (recommended)", "resume"),
+            ("Resumable, original folders (recommended)", "resume"),
             ("Folder copy, standard folders", "media"),
             ("Folder copy, one Download folder", "staged"),
         ):
@@ -813,17 +813,18 @@ class App:
         if not self.checked_path(p.parent):
             return
         layout = self.layout.get()
-        location = (
-            "new Migration folders inside its usual folders (Camera, Music…)"
-            if layout in ("media", "resume")
-            else "one new folder in Downloads"
-        )
+        location = {
+            "resume": "the same folders they are in now (Camera, Music, Downloads…)",
+            "media": "new Migration folders inside its usual folders",
+            "staged": "one new folder in Downloads",
+        }[layout]
         if not confirm(
             self.window,
             "Start the transfer?",
             f"Copy about {gib(p.size)} from {p.source.label} to {p.target.label}.\n\n"
             f"Files go into {location}. Nothing on the {p.source.label} is changed or deleted, "
-            "and nothing already on the new phone is overwritten.\n\n"
+            "and nothing already on the new phone is overwritten: if a different file has the same name, "
+            'the copy is saved alongside it as "name (2)".\n\n'
             "Keep both phones plugged in and unlocked. If a cable comes out, plug it back in and it carries on.",
         ):
             self.phase.set("")
@@ -1489,8 +1490,12 @@ class App:
             self.logline("Resume journal: " + value["journal"])
             self.finish(
                 f'Verified {value["files"]} files; {value["reused"]} reused; {value["newly_copied"]} copied.\n'
-                "Every file on the new phone matches the original. Look for the folders named "
-                f'{value["destination"].split(" / ")[-1]} in Camera (DCIM), Music and the other folders you chose.'
+                + (
+                    "Every file on the new phone matches the original and is back in its original folder."
+                    if value["destination"] == "their original folders"
+                    else "Every file on the new phone matches the original. Look for the folders named "
+                    f'{value["destination"].split(" / ")[-1]} in Camera (DCIM), Music and the other folders you chose.'
+                )
             )
         elif kind == "personalcompare":
             self.logline(value["scope"])
@@ -1708,7 +1713,7 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     path = setup_logging()
-    say(f"TRANSLTR 0.13.1 starting. Log: {path}")
+    say(f"TRANSLTR 0.14.0 starting. Log: {path}")
     GLib.set_prgname("transltr")
     application = Gtk.Application(application_id=APP_ID, flags=Gio.ApplicationFlags.NON_UNIQUE)
     state = {}

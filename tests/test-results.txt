@@ -84,8 +84,8 @@ test_unsafe_archive (test_message_archive.TestMessageArchive.test_unsafe_archive
 test_existing_backup_refused (test_migrate.MigrationTests.test_existing_backup_refused) ... ok
 test_roundtrip_and_missing (test_migrate.MigrationTests.test_roundtrip_and_missing) ... Backing up Music
 Backup complete: 1 files. Absent folders: ['DCIM']
-Restoring into NEW directory /sdcard/Download/Migration-599ac5c05658 (no existing media overwritten)
-Verified 1 files by SHA-256 read-back. Destination: /sdcard/Download/Migration-599ac5c05658
+Restoring into NEW directory /sdcard/Download/Migration-ef6985128394 (no existing media overwritten)
+Verified 1 files by SHA-256 read-back. Destination: /sdcard/Download/Migration-ef6985128394
 ok
 test_same_device (test_migrate.MigrationTests.test_same_device) ... Backing up Music
 Backup complete: 1 files. Absent folders: []
@@ -107,7 +107,7 @@ test_wait_for_same_phone (test_reconnect.ReconnectTests.test_wait_for_same_phone
 test_wrong_identity (test_reconnect.ReconnectTests.test_wrong_identity) ... ok
 test_batch_interrupted_then_resumed (test_resume.TestResume.test_batch_interrupted_then_resumed) ... ok
 test_date_restored (test_resume.TestResume.test_date_restored) ... ok
-test_existing_folder_never_reused (test_resume.TestResume.test_existing_folder_never_reused) ... ok
+test_different_file_with_same_name_kept (test_resume.TestResume.test_different_file_with_same_name_kept) ... ok
 test_hash_failure (test_resume.TestResume.test_hash_failure) ... ok
 test_link_in_destination_refused (test_resume.TestResume.test_link_in_destination_refused) ... ok
 test_manifest_changed (test_resume.TestResume.test_manifest_changed) ... ok
@@ -115,6 +115,7 @@ test_one_push_for_small_files (test_resume.TestResume.test_one_push_for_small_fi
 test_path (test_resume.TestResume.test_path) ... ok
 test_rehash_conflict (test_resume.TestResume.test_rehash_conflict) ... ok
 test_restart_skips_verified (test_resume.TestResume.test_restart_skips_verified) ... ok
+test_restore_again_reuses_identical_files (test_resume.TestResume.test_restore_again_reuses_identical_files) ... ok
 test_same_device (test_resume.TestResume.test_same_device) ... ok
 test_batch_pull_interrupted_then_resumed (test_source_backup.TestSource.test_batch_pull_interrupted_then_resumed) ... ok
 test_caches_and_trash_skipped (test_source_backup.TestSource.test_caches_and_trash_skipped) ... ok
@@ -155,6 +156,6 @@ test_wrong_passphrase (test_vault_real.RealVault.test_wrong_passphrase) ... ok
 test_create_then_unlock (test_vault_real.StartUp.test_create_then_unlock) ... ok
 
 ----------------------------------------------------------------------
-Ran 145 tests in 581.274s
+Ran 146 tests in 547.537s
 
 OK

@@ -63,7 +63,7 @@ class TestSource(unittest.TestCase):
         out = resume_restore(self.fake, "FP6", root)
         self.assertEqual(out["files"], 1)
         self.assertFalse(self.source_writes())
-        copied = next(self.root.glob("FP6/sdcard/Music/Migration-*/track with spaces.flac"))
+        copied = next(self.root.glob("FP6/sdcard/Music/track with spaces.flac"))
         self.assertEqual(int(copied.stat().st_mtime), 1400000000)
 
     def test_resume(self):

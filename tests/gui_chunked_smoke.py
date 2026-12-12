@@ -29,10 +29,7 @@ with tempfile.TemporaryDirectory() as t:
     assert app.transfer_status.get() == "Verification complete."
     assert app.progress.get_fraction() == 1.0
     assert list(Path(t).glob("Android-migration-*/resume-*.json"))
-    assert (
-        music.read_bytes()
-        == next(Path(t).glob("FP6/sdcard/Music/Migration-*/track with spaces.flac")).read_bytes()
-    )
+    assert music.read_bytes() == next(Path(t).glob("FP6/sdcard/Music/track with spaces.flac")).read_bytes()
     root.destroy()
     print(
         "GUI default chunked smoke test passed: backup, multi-chunk transfer, verified destination (simulated phones)."

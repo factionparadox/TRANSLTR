@@ -49,10 +49,10 @@ class TestResume(unittest.TestCase):
         result = self.restore(journal)
         self.assertEqual(result["reused"], 1)
         self.assertEqual(result["newly_copied"], 1)
-        self.assertFalse(list(self.root.glob("FP6/sdcard/Music/Migration-*/.migration-*.part")))
+        self.assertFalse(list(self.root.glob("FP6/sdcard/Music/.transltr-*.part")))
         # The interrupted file resumed from its verified partial length.
         self.assertEqual(self.adb.sent, [1, 2, 3])
-        self.assertEqual(next(self.root.glob("FP6/sdcard/Music/Migration-*/b.flac")).read_bytes(), b"bcdef")
+        self.assertEqual(next(self.root.glob("FP6/sdcard/Music/b.flac")).read_bytes(), b"bcdef")
 
     def test_batch_interrupted_then_resumed(self):
         (self.backup / "files/Music/c.flac").write_bytes(b"ccc")
@@ -69,7 +69,7 @@ class TestResume(unittest.TestCase):
             result = self.restore(next(self.backup.glob("resume-*.json")))
         self.assertEqual(result["reused"], 1)
         self.assertEqual(result["newly_copied"], 2)
-        out = sorted(p.name for p in self.root.glob("FP6/sdcard/Music/Migration-*/*"))
+        out = sorted(p.name for p in self.root.glob("FP6/sdcard/Music/*"))
         self.assertEqual(out, ["a.flac", "b.flac", "c.flac"])  # staging folder removed
 
     def test_one_push_for_small_files(self):
@@ -78,12 +78,12 @@ class TestResume(unittest.TestCase):
 
     def test_date_restored(self):
         self.restore()
-        a = next(self.root.glob("FP6/sdcard/Music/Migration-*/a.flac"))
+        a = next(self.root.glob("FP6/sdcard/Music/a.flac"))
         self.assertEqual(int(a.stat().st_mtime), 1500000000)
 
     def test_rehash_conflict(self):
         r = self.restore()
-        p = next(self.root.glob("FP6/sdcard/Music/Migration-*/a.flac"))
+        p = next(self.root.glob("FP6/sdcard/Music/a.flac"))
         p.write_bytes(b"edited")
         with self.assertRaisesRegex(MigrationError, "conflicts"):
             self.restore(r["journal"])
@@ -109,13 +109,22 @@ class TestResume(unittest.TestCase):
         self.adb.corrupt = True
         with self.assertRaisesRegex(MigrationError, "hash mismatch|partial length"):
             self.restore()
-        self.assertFalse(list(self.root.glob("FP6/sdcard/Music/Migration-*/a.flac")))
+        self.assertFalse(list(self.root.glob("FP6/sdcard/Music/a.flac")))
 
-    def test_existing_folder_never_reused(self):
+    def test_restore_again_reuses_identical_files(self):
         self.restore()
-        before = sorted(self.root.glob("FP6/sdcard/Music/Migration-*"))
-        self.restore()
-        self.assertEqual(len(sorted(self.root.glob("FP6/sdcard/Music/Migration-*"))), len(before) + 1)
+        result = self.restore()  # a second restore of the same backup
+        self.assertEqual((result["reused"], result["newly_copied"]), (2, 0))
+        self.assertEqual(sorted(p.name for p in self.root.glob("FP6/sdcard/Music/*")), ["a.flac", "b.flac"])
+
+    def test_different_file_with_same_name_kept(self):
+        existing = self.adb.path("FP6", "/sdcard/Music/a.flac")
+        existing.parent.mkdir(parents=True, exist_ok=True)
+        existing.write_bytes(b"the new phone's own a.flac")
+        result = self.restore()
+        self.assertEqual(result["newly_copied"], 2)
+        self.assertEqual(existing.read_bytes(), b"the new phone's own a.flac")  # never overwritten
+        self.assertEqual(self.adb.path("FP6", "/sdcard/Music/a (2).flac").read_bytes(), b"a")
 
     @patch("resume.BATCH_FILE", 0)
     def test_link_in_destination_refused(self):
@@ -123,7 +132,7 @@ class TestResume(unittest.TestCase):
         with self.assertRaises(MigrationError):
             self.restore()
         self.adb.fail_second = False
-        part = next(self.root.glob("FP6/sdcard/Music/Migration-*/.migration-*.part"))
+        part = next(self.root.glob("FP6/sdcard/Music/.transltr-*.part"))
         part.unlink()
         part.symlink_to("/sdcard/Download/keep.txt")
         with self.assertRaisesRegex(MigrationError, "Unexpected destination object"):

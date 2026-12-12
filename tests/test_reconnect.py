@@ -73,7 +73,7 @@ class ReconnectTests(unittest.TestCase):
         self.assertEqual(len(list(Path(backup).glob("resume-*.json"))), 1)
         self.assertEqual(
             p.read_bytes(),
-            next(self.root.glob("FP6/sdcard/Music/Migration-*/track with spaces.flac")).read_bytes(),
+            next(self.root.glob("FP6/sdcard/Music/track with spaces.flac")).read_bytes(),
         )
         self.assertEqual(r["files"], 1)
 

@@ -50,10 +50,7 @@ with tempfile.TemporaryDirectory() as t:
     ):
         app.resume.emit("clicked")
     wait(lambda: not app.busy and "1 copied" in app.summary.get())
-    assert (
-        music.read_bytes()
-        == next(Path(t).glob("FP6/sdcard/Music/Migration-*/track with spaces.flac")).read_bytes()
-    )
+    assert music.read_bytes() == next(Path(t).glob("FP6/sdcard/Music/track with spaces.flac")).read_bytes()
     root.destroy()
     print(
         "GUI source recovery smoke test passed: source disconnect, journal selection, byte-offset resume and verified destination (simulated phones)."

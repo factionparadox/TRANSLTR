@@ -88,13 +88,8 @@ class EndToEnd(unittest.TestCase):
         return ["DCIM", "Music", "Documents", "Download"]
 
     def migrated(self):
-        """Files on the Fairphone, with the Migration-<id> folder level removed."""
-        out = {}
-        for k, v in tree(self.phones.sdcard(FP6)).items():
-            parts = k.split("/")
-            self.assertTrue(parts[1].startswith("Migration-"), k)
-            out["/".join([parts[0]] + parts[2:])] = v
-        return out
+        """Files on the Fairphone, at the same paths they had on the S24."""
+        return tree(self.phones.sdcard(FP6))
 
     def assertSourceUntouched(self):
         self.assertEqual(tree(self.phones.sdcard(S24)), self.source_before)

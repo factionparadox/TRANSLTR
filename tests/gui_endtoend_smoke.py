@@ -51,18 +51,17 @@ with tempfile.TemporaryDirectory() as t:
     assert "Verified 41 files" in app.summary.get(), app.summary.get() + app.log_text()
     assert "Same phone ready" in app.log_text() and app.phase.get() == "Done"
     assert ask.call_count == 1  # only the confirmation; nothing unfinished to offer
-    dest = next(phones.sdcard("FP6A00000001").glob("DCIM/Migration-*/Camera"))
+    dest = phones.sdcard("FP6A00000001") / "DCIM/Camera"
     for name, body in photos.items():
         p = dest / name
         assert hashlib.sha256(p.read_bytes()).digest() == hashlib.sha256(body).digest(), name
         assert int(p.stat().st_mtime) == 1_650_000_000, name
-    assert not list(dest.parent.glob(".*"))
+    assert not list(phones.sdcard("FP6A00000001").rglob(".transltr*"))
 
     # A second transfer stops when the cable is pulled with automatic recovery off ...
-    for p in dest.parent.parent.glob("Migration-*"):
-        import shutil
+    import shutil
 
-        shutil.rmtree(p)
+    shutil.rmtree(phones.sdcard("FP6A00000001") / "DCIM")  # start the second transfer on an empty phone
     wait(lambda: not app.scanning)
     app.auto_reconnect.set(False)
     real_run = app.adb.run

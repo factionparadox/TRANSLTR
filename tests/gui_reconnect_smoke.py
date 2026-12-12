@@ -27,10 +27,7 @@ with tempfile.TemporaryDirectory() as t:
     with patch("desktop.confirm", return_value=True):
         app.start()
     wait(lambda: not app.busy and "1 copied" in app.summary.get())
-    assert (
-        music.read_bytes()
-        == next(Path(t).glob("FP6/sdcard/Music/Migration-*/track with spaces.flac")).read_bytes()
-    )
+    assert music.read_bytes() == next(Path(t).glob("FP6/sdcard/Music/track with spaces.flac")).read_bytes()
     assert len(list(Path(t).glob("Android-migration-*"))) == 1
     assert len(list(Path(t).glob("Android-migration-*/resume-*.json"))) == 1
     assert [x[1] for x in fake.reads] == [0, CHUNK, CHUNK, 2 * CHUNK]

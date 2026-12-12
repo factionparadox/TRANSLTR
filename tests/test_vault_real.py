@@ -52,7 +52,7 @@ class RealVault(unittest.TestCase):
         adb = USBADB(str(phones.adb))
         backup = source_backup(adb, "S", v.guard(v.data), ["DCIM"])
         resume_restore(adb, "F", v.guard(backup["backup"]))
-        got = next(phones.sdcard("F").glob("DCIM/Migration-*/Camera/a.jpg"))
+        got = next(phones.sdcard("F").glob("DCIM/Camera/a.jpg"))
         self.assertEqual(got.read_bytes(), (cam / "a.jpg").read_bytes())
         v.close()
 
