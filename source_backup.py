@@ -66,7 +66,7 @@ def snapshot(adb, serial, folders, check, report):
     if not records:raise MigrationError('No files found in the selected folders.')
     return records
 
-def source_backup(adb, source, parent, folders=(), missing=(), session=None, report=lambda x:None, progress=lambda a,b:None, stop=lambda:False, telemetry=lambda x:None):
+def source_backup(adb, source, parent, folders=(), missing=(), session=None, report=lambda x:None, progress=lambda a,b:None, stop=lambda:False, telemetry=lambda x:None,on_created=lambda p:None):
     rows=[x for x in adb.discover() if x.serial==source and x.ready]
     if len(rows)!=1:raise MigrationError('Source must be uniquely connected, authorised and ready.')
     identity=[rows[0].manufacturer,rows[0].model]
@@ -91,6 +91,7 @@ def source_backup(adb, source, parent, folders=(), missing=(), session=None, rep
         else:
             state={'format':1,'source':source,'identity':identity,'folders':list(folders),'absent':list(missing),'status':'indexing','files':None}
             save_json(journal,state)
+        on_created(root)
         try:
             if state['files'] is None:
                 state['files']=snapshot(adb,source,folders,check,report);save_json(journal,state)

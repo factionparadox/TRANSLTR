@@ -15,7 +15,7 @@ def wait(root,condition):
 with tempfile.TemporaryDirectory() as t:
     root=tk.Tk();fake=SourceFake(Path(t));app=App(root,fake)
     music=fake.path('S24','/sdcard/Music/track with spaces.flac');music.write_bytes(b'x'*(2*CHUNK+19));fake.fail_at=2
-    wait(root,lambda:len(app.labels)==2 and not app.scanning);app.parent.set(t);app.preflight();wait(root,lambda:app.plan is not None and not app.busy)
+    wait(root,lambda:len(app.labels)==2 and not app.scanning);app.parent.set(t);app.auto_reconnect.set(False);app.preflight();wait(root,lambda:app.plan is not None and not app.busy)
     with patch('desktop.messagebox.askyesno',return_value=True):app.start()
     wait(root,lambda:not app.busy and 'stopped or failed' in app.summary.get());backup=next(Path(t).glob('Android-migration-*'));assert not (backup/'manifest.json').exists();assert not fake.writes
     wait(root,lambda:not app.scanning);fake.fail_at=None;fake.reads.clear()

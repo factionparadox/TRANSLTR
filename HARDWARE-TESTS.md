@@ -12,13 +12,14 @@ Use disposable test devices or backed-up data and a private Linux computer. Keep
 | Empty files, Unicode names, 4 GiB+ file | Verify size and byte contents with selected fixture only |
 | Destination full / conflicting file | Fail safely, source retained |
 | APK migration | Use disposable third-party app; split APK installation and launch; no private data promise |
-| Native companion build | Android compile succeeds; verify manifest and install only on test device |
 | SMS permission denied or restricted | Explain failure; no role change, no outgoing SMS |
-| Native SMS export | Compare synthetic sent/received text including non-ASCII, multiline, dates and counts against independent SMS I/E export |
-| Native MMS export | Compare test group, image, audio and multipart messages; validate attachment hashes; test missing part and unsupported report handling |
+| SMS I/E export | Create synthetic sent/received text including non-ASCII and multiline; export and compare counts and dates |
+| MMS export via SMS I/E | Export synthetic group, image, audio and multipart messages; validate attachment hashes and inspect received attachments |
 | SMS I/E import | On disposable destination only, approve role, import synthetic messages, restore normal SMS app; check incoming delivery after role restoration |
 | Post-import comparison | Re-export destination, compare counts and selected fields, then manually inspect all synthetic records and attachments |
-| Contacts/calendar/calls | Test permissions denied, unsupported fields, read-back, duplicates and provider normalisation, local-account choice |
+| Contacts/calendar/calls | Use existing exporter/importer apps; create synthetic records with multiple numbers, recurring calendar events, reminders and known calls. Export before and after import, compare with desktop, inspect differences and provider UI. Test denied permissions and duplicates; do not send actual calls or messages without consent. |
+| Application labels/icons | Install optional aapt2 and Pillow; test installed app names, raster icons, package-ID fallback and selected install. |
+| Automatic recovery | Enable checkbox; disconnect source and destination separately after journal creation; reconnect the same phone; confirm journal reuse and final hashes. Test cancellation during wait and wrong device refusal. |
 | Actual S24 → Fairphone | Only after prior tests pass, migrate representative data then verify all important apps/data independently; keep source intact |
 
-The development environment has neither ADB nor access to either phone. Running the prerequisite probe returned a missing-ADB error. Automated desktop tests use simulated devices. Java syntax parsing is not Android compilation.
+The development environment has neither ADB nor access to either phone. Running the prerequisite probe returned a missing-ADB error. Automated desktop tests use simulated devices. No custom APK is needed. Provider roundtrip testing is manual, not Android instrumentation.

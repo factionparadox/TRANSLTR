@@ -1,5 +1,8 @@
-v0.8 executed tests (desktop simulated devices, no actual Android provider testing)
-
+test_badging (test_app_metadata.MetadataTests.test_badging) ... ok
+test_fallback (test_app_metadata.MetadataTests.test_fallback) ... ok
+test_icon (test_app_metadata.MetadataTests.test_icon) ... ok
+test_metadata_flow (test_app_metadata.MetadataTests.test_metadata_flow) ... ok
+test_wrong_package (test_app_metadata.MetadataTests.test_wrong_package) ... ok
 test_free_space_remaining (test_chunks.ChunkTests.test_free_space_remaining) ... ok
 test_mid_chunk_disconnect (test_chunks.ChunkTests.test_mid_chunk_disconnect) ... ok
 test_multiple_chunks_and_progress (test_chunks.ChunkTests.test_multiple_chunks_and_progress) ... ok
@@ -29,6 +32,12 @@ test_probe_unauthorized (test_engine.EngineTest.test_probe_unauthorized) ... ok
 test_same (test_engine.EngineTest.test_same) ... ok
 test_stop (test_engine.EngineTest.test_stop) ... ok
 test_verified_transfer (test_engine.EngineTest.test_verified_transfer) ... ok
+test_calendar_alarm (test_export_compare.ExportCompareTests.test_calendar_alarm) ... ok
+test_calls (test_export_compare.ExportCompareTests.test_calls) ... ok
+test_duplicates (test_export_compare.ExportCompareTests.test_duplicates) ... ok
+test_invalid (test_export_compare.ExportCompareTests.test_invalid) ... ok
+test_same (test_export_compare.ExportCompareTests.test_same) ... ok
+test_vcard_fold_and_reorder (test_export_compare.ExportCompareTests.test_vcard_fold_and_reorder) ... ok
 test_apk_install_and_skip (test_extensions.ExtensionsTest.test_apk_install_and_skip) ... ok
 test_cancelled_apps (test_extensions.ExtensionsTest.test_cancelled_apps) ... ok
 test_failed_app (test_extensions.ExtensionsTest.test_failed_app) ... ok
@@ -84,15 +93,26 @@ test_roundtrip_and_missing (test_migrate.MigrationTests.test_roundtrip_and_missi
 PASS: two distinct USB Android devices are ready. This is not a transfer test.
 Backing up Music
 Backup complete: 1 files. Absent folders: ['DCIM']
-Restoring into NEW directory /sdcard/Download/Migration-b4f07a073320 (no existing media overwritten)
+Restoring into NEW directory /sdcard/Download/Migration-449c5a6f8e93 (no existing media overwritten)
 ok
-test_same_device (test_migrate.MigrationTests.test_same_device) ... Verified 1 files by SHA-256 read-back. Destination: /sdcard/Download/Migration-b4f07a073320
+test_same_device (test_migrate.MigrationTests.test_same_device) ... Verified 1 files by SHA-256 read-back. Destination: /sdcard/Download/Migration-449c5a6f8e93
 Backing up Music
 ok
 test_serial_dispatch (test_migrate.MigrationTests.test_serial_dispatch) ... ok
 test_tampered_backup (test_migrate.MigrationTests.test_tampered_backup) ... Backup complete: 1 files. Absent folders: []
 Backing up Music
 ok
+test_cancel (test_reconnect.ReconnectTests.test_cancel) ... ok
+test_destination_auto (test_reconnect.ReconnectTests.test_destination_auto) ... ok
+test_no_journal_no_retry (test_reconnect.ReconnectTests.test_no_journal_no_retry) ... ok
+test_no_retry_integrity (test_reconnect.ReconnectTests.test_no_retry_integrity) ... ok
+test_phase_wait_before_allocation (test_reconnect.ReconnectTests.test_phase_wait_before_allocation) ... ok
+test_phase_wait_disabled (test_reconnect.ReconnectTests.test_phase_wait_disabled) ... ok
+test_phase_wrong_identity_before_allocation (test_reconnect.ReconnectTests.test_phase_wrong_identity_before_allocation) ... ok
+test_source_auto (test_reconnect.ReconnectTests.test_source_auto) ... ok
+test_timeout (test_reconnect.ReconnectTests.test_timeout) ... ok
+test_wait_for_same_phone (test_reconnect.ReconnectTests.test_wait_for_same_phone) ... ok
+test_wrong_identity (test_reconnect.ReconnectTests.test_wrong_identity) ... ok
 test_hash_failure (test_resume.TestResume.test_hash_failure) ... ok
 test_manifest_changed (test_resume.TestResume.test_manifest_changed) ... ok
 test_path (test_resume.TestResume.test_path) ... ok
@@ -123,29 +143,28 @@ test_space (test_structured.TestStructured.test_space) ... ok
 test_transfer (test_structured.TestStructured.test_transfer) ... ok
 
 ----------------------------------------------------------------------
-Ran 88 tests in 0.543s
+Ran 110 tests in 0.640s
 
 OK
 Backup complete: 1 files. Absent folders: []
-
---- gui_chunked_smoke.py
+=== gui_chunked_smoke.py ===
 GUI default chunked smoke test passed: backup, multi-chunk transfer, verified destination (simulated phones).
---- gui_extensions_smoke.py
+=== gui_extensions_smoke.py ===
 GUI extension smoke test passed: app list, explicit selection, installation, backup recovery, progress (simulated hardware).
---- gui_messages_smoke.py
+=== gui_messages_smoke.py ===
 GUI message handoff and local pre/post comparison passed (synthetic archives and simulated phones).
---- gui_resume_smoke.py
+=== gui_metadata_compare_smoke.py ===
+GUI application metadata display and contact export comparison passed (synthetic PNG and exports).
+=== gui_reconnect_smoke.py ===
+GUI automatic recovery smoke passed: source and destination interruptions, original journals reused, verified media (simulated).
+=== gui_resume_smoke.py ===
 GUI resume smoke test passed: new restore and reuse of verified files (simulated hardware).
---- gui_smoke.py
+=== gui_smoke.py ===
 GUI smoke test passed: auto-detection, selections, preflight, confirmation and verified copy (simulated hardware).
---- gui_source_resume_smoke.py
+=== gui_source_resume_smoke.py ===
 GUI source recovery smoke test passed: source disconnect, journal selection, byte-offset resume and verified destination (simulated phones).
---- gui_structured_smoke.py
+=== gui_structured_smoke.py ===
 GUI structured smoke test passed: discovery, explicit file selection, verified export, import-pending status (simulated hardware).
 
-Java syntax parse passed (no Android type-check or APK build). 
-
-Android SDK platform 35 is missing. Set ANDROID_HOME to a valid SDK directory.
-
+Physical prerequisite probe (not a passed test):
 NOT PASSED: ADB is not installed or not on PATH. Install Android platform-tools.
-SDK host probe: curl reported Could not resolve host: dl.google.com.

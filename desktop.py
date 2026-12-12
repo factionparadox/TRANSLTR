@@ -4,13 +4,16 @@
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from pathlib import Path
-import queue, threading
+import queue, threading, base64
 from engine import USBADB, default_pair, prepare, execute, FOLDERS
 from extensions import packages, transfer_apps, recover
 from structured import ADAPTERS, list_exports, transfer_export
 from resume import resume_restore
 from source_backup import source_backup
 from message_archive import compare_messages
+from export_compare import compare_exports
+from reconnect import journalled, identity, phase_ready
+from app_metadata import metadata, find_tool
 
 HELP='''Prepare both phones (normal Android, not recovery or fastboot):
 S24: Settings → About phone → Software information → tap Build number 7 times. Settings → Developer options → USB debugging. If blocked, temporarily disable Auto Blocker in Security and privacy.
@@ -22,8 +25,8 @@ def gib(n): return f'{n/1024**3:.2f} GiB'
 
 class App:
     def __init__(self,root,adb=None):
-        self.root=root; self.adb=adb or USBADB(); self.q=queue.Queue(); self.busy=False; self.scanning=False; self.devices=[]; self.labels={}; self.plan=None; self.stop=threading.Event(); self.initialized=False
-        root.title('Android migration · Desktop prototype v0.8'); root.geometry('1050x790'); root.minsize(790,660)
+        self.root=root; self.adb=adb or USBADB(); self.q=queue.Queue(); self.busy=False; self.scanning=False; self.devices=[]; self.labels={}; self.plan=None; self.stop=threading.Event(); self.initialized=False; self.remembered_pair=(None,None)
+        root.title('Android migration · Desktop prototype v0.9'); root.geometry('1050x790'); root.minsize(790,660)
         root.protocol('WM_DELETE_WINDOW',self.close)
         style=ttk.Style(root); style.configure('Title.TLabel',font=('TkDefaultFont',17,'bold')); style.configure('Section.TLabel',font=('TkDefaultFont',11,'bold'))
         shell=ttk.Frame(root,padding=14); shell.pack(fill='both',expand=True)
@@ -43,7 +46,7 @@ class App:
         self.source=tk.StringVar(); self.target=tk.StringVar()
         ttk.Label(selectors,text='FROM').grid(row=0,column=0,padx=(0,5)); self.src=ttk.Combobox(selectors,textvariable=self.source,state='readonly'); self.src.grid(row=0,column=1,sticky='ew')
         ttk.Label(selectors,text='TO').grid(row=0,column=2,padx=9); self.dst=ttk.Combobox(selectors,textvariable=self.target,state='readonly'); self.dst.grid(row=0,column=3,sticky='ew')
-        for w in (self.src,self.dst): w.bind('<<ComboboxSelected>>',lambda e:self.invalidate())
+        for w in (self.src,self.dst): w.bind('<<ComboboxSelected>>',self.remember_selection)
         data=ttk.LabelFrame(shell,text='3   Select shared files and backup location',padding=8); data.pack(fill='x')
         self.vars={f:tk.BooleanVar(value=f in ('DCIM','Pictures','Movies','Music','Documents','Download')) for f in FOLDERS}; self.checks=[]
         for i,(f,v) in enumerate(self.vars.items()):
@@ -56,7 +59,9 @@ class App:
         for i,(label,value) in enumerate((('Standard Android folders (new import subfolders)','media'),('Single Download import folder','staged'))):
             w=ttk.Radiobutton(data,text=label,value=value,variable=self.layout,command=self.invalidate); w.grid(row=4,column=i*2,columnspan=2,sticky='w'); self.layouts.append(w)
         w=ttk.Radiobutton(data,text='Resumable standard folders (recommended for recovery)',value='resume',variable=self.layout,command=self.invalidate);w.grid(row=5,column=0,columnspan=4,sticky='w');self.layouts.append(w)
-        ttk.Label(data,text='Shared files, selected APKs and guided personal-data exports. Private app data is not directly accessible.').grid(row=6,column=0,columnspan=4,sticky='w')
+        self.auto_reconnect=tk.BooleanVar(value=True)
+        self.reconnect_check=ttk.Checkbutton(data,text='Automatically resume USB interruptions (same phone, up to 2 minutes per attempt)',variable=self.auto_reconnect);self.reconnect_check.grid(row=6,column=0,columnspan=4,sticky='w')
+        ttk.Label(data,text='Shared files, selected APKs and guided personal-data exports. Private app data is not directly accessible.').grid(row=7,column=0,columnspan=4,sticky='w')
         run=ttk.LabelFrame(shell,text='4   Check and transfer',padding=8); run.pack(fill='both',expand=True,pady=(8,0))
         controls=ttk.Frame(run); controls.pack(fill='x'); self.pre=ttk.Button(controls,text='Check readiness & space',command=self.preflight); self.pre.pack(side='left'); self.go=ttk.Button(controls,text='Begin verified transfer',command=self.start,state='disabled'); self.go.pack(side='left',padx=8); self.cancel=ttk.Button(controls,text='Stop after current operation',command=self.request_stop,state='disabled'); self.cancel.pack(side='left')
         extra=ttk.Frame(run); extra.pack(fill='x',pady=(5,0)); self.apps=ttk.Button(extra,text='Select and migrate apps…',command=self.list_apps); self.apps.pack(side='left'); self.recovery=ttk.Button(extra,text='Restore verified backup…',command=self.restore_backup); self.recovery.pack(side='left',padx=8); self.structured=ttk.Button(extra,text="Personal data & app backups…",command=self.structured_dialog); self.structured.pack(side="left")
@@ -87,8 +92,10 @@ class App:
             try:self.q.put(('devices',self.adb.discover()))
             except Exception as e:self.q.put(('scanerror',str(e)))
         threading.Thread(target=job,daemon=True).start()
+    def remember_selection(self,_=None):
+        self.remembered_pair=(self.labels.get(self.source.get()) or self.remembered_pair[0],self.labels.get(self.target.get()) or self.remembered_pair[1]);self.invalidate()
     def update_devices(self,devices):
-        old_pair=(self.labels.get(self.source.get()),self.labels.get(self.target.get())); old_ready={(d.serial,d.state,d.model,d.manufacturer) for d in self.devices}
+        old_pair=(self.labels.get(self.source.get()) or self.remembered_pair[0],self.labels.get(self.target.get()) or self.remembered_pair[1]); old_ready={(d.serial,d.state,d.model,d.manufacturer) for d in self.devices}
         self.devices=devices; new_ready={(d.serial,d.state,d.model,d.manufacturer) for d in devices}
         if old_ready!=new_ready:self.invalidate()
         for row in self.tree.get_children():self.tree.delete(row)
@@ -101,12 +108,13 @@ class App:
         if not self.initialized and len(self.labels)>=2:
             auto=default_pair(devices)
             if all(s in reverse for s in auto):old_pair=auto; self.initialized=True
+        self.remembered_pair=old_pair
         self.source.set(reverse.get(old_pair[0],'')); self.target.set(reverse.get(old_pair[1],''))
         self.status.set(f'{len(devices)} detected; {len(self.labels)} ready.' if devices else 'No devices detected — check setup, cables and debugging.')
         self.pre.configure(state='normal' if len(self.labels)>=2 else 'disabled')
     def set_busy(self,value):
         self.busy=value
-        for w in self.checks+self.layouts+[self.entry,self.browse,self.pre,self.refresh,self.apps,self.recovery,self.structured,self.resume,self.source_resume]:w.configure(state='disabled' if value else 'normal')
+        for w in self.checks+self.layouts+[self.reconnect_check,self.entry,self.browse,self.pre,self.refresh,self.apps,self.recovery,self.structured,self.resume,self.source_resume]:w.configure(state='disabled' if value else 'normal')
         for w in (self.src,self.dst):w.configure(state='disabled' if value else 'readonly')
         self.go.configure(state='disabled'); self.cancel.configure(state='disabled')
         if value:self.progress.configure(value=0);self.transfer_status.set('')
@@ -120,19 +128,24 @@ class App:
             try:self.q.put(('plan',prepare(self.adb,a,b,folders,parent)))
             except Exception as e:self.q.put(('error',str(e)))
         threading.Thread(target=job,daemon=True).start()
+    def recovery_options(self):
+        return dict(enabled=self.auto_reconnect.get(),stop=self.stop.is_set,report=lambda s:self.q.put(('log',s)))
     def start(self):
         p=self.plan
         if not p or self.busy or self.scanning:return
         layout=self.layout.get(); location='new subfolders inside standard Android folders' if layout in ('media','resume') else 'one new Download folder'
         if not messagebox.askyesno('Confirm direction',f'FROM {p.source.label} [{p.source.serial}]\nTO {p.target.label} [{p.target.serial}]\n\nCopy {gib(p.size)} (estimate) into {location}. Source files will not be deleted. Keep both phones attached. Proceed?',parent=self.root):return
         self.set_busy(True); self.stop.clear(); self.cancel.configure(state='normal'); self.summary.set('Backing up source; destination progress resets for the resumable phase.' if layout=='resume' else 'Transferring — completed bytes across backup, copy and read-back; updates at folder boundaries.')
+        options=self.recovery_options()
         def job():
             try:
                 log=lambda s:self.q.put(('log',s)); prog=lambda n,t:self.q.put(('progress',(n,t)))
                 if layout=='resume':
-                    backup=source_backup(self.adb,p.source.serial,p.parent,p.folders,p.missing,report=log,progress=prog,stop=self.stop.is_set,telemetry=lambda data:self.q.put(('telemetry',data)))
+                    phase_ready(self.adb,identity(p.source),**options)
+                    backup=journalled(lambda session,created:source_backup(self.adb,p.source.serial,p.parent,p.folders,p.missing,session=session,report=log,progress=prog,stop=self.stop.is_set,telemetry=lambda data:self.q.put(('telemetry',data)),on_created=created),self.adb,identity(p.source),**options)
                     log('Backup complete. Starting byte-resumable destination phase.');prog(0,1)
-                    self.q.put(('resumedone',resume_restore(self.adb,p.target.serial,backup['backup'],report=log,progress=prog,stop=self.stop.is_set,telemetry=lambda data:self.q.put(('telemetry',data)))))
+                    phase_ready(self.adb,identity(p.target),**options)
+                    self.q.put(('resumedone',journalled(lambda session,created:resume_restore(self.adb,p.target.serial,backup['backup'],session=session,report=log,progress=prog,stop=self.stop.is_set,telemetry=lambda data:self.q.put(('telemetry',data)),on_created=created),self.adb,identity(p.target),**options)))
                 else:self.q.put(('complete',execute(self.adb,p,log,self.stop.is_set,prog,layout=layout)))
             except Exception as e:self.q.put(('error',str(e)))
         threading.Thread(target=job,daemon=True).start()
@@ -140,10 +153,11 @@ class App:
         if self.busy or self.scanning:return
         a,b=self.labels.get(self.source.get()),self.labels.get(self.target.get())
         if not a or not b or a==b:messagebox.showerror('Select phones','Choose two different ready devices.',parent=self.root);return
-        self.invalidate(); self.set_busy(True)
+        tool=find_tool(); self.invalidate(); self.set_busy(True);self.stop.clear();self.cancel.configure(state='normal')
+        self.summary.set('Reading installed app names and icons…' if tool else 'Reading package list (optional aapt2 not found)…')
         def job():
             try:
-                self.adb.require_pair(a,b); available=sorted(packages(self.adb,a,True)-packages(self.adb,b)); self.q.put(('appchoices',(a,b,available)))
+                self.adb.require_pair(a,b); available=sorted(packages(self.adb,a,True)-packages(self.adb,b)); self.q.put(('appchoices',(a,b,metadata(self.adb,a,available,tool=tool,report=lambda x:self.q.put(('log',x)),stop=self.stop.is_set))))
             except Exception as e:self.q.put(('error',str(e)))
         threading.Thread(target=job,daemon=True).start()
     def choose_apps(self,a,b,available):
@@ -151,10 +165,19 @@ class App:
         if not available:messagebox.showinfo('Applications','No missing third-party applications found.',parent=self.root);self.root.after(100,self.scan);return
         w=tk.Toplevel(self.root); w.title('Select applications');w.geometry('680x480');w.transient(self.root);w.grab_set()
         ttk.Label(w,text='Choose apps to copy. No selection by default. APKs only, not app data.\nSkip Google/Samsung apps you do not want. Some apps may not run on iodéOS.',wraplength=640).pack(padx=10,pady=10)
-        frame=ttk.Frame(w);frame.pack(fill='both',expand=True,padx=10);lb=tk.Listbox(frame,selectmode='extended',exportselection=False);lb.pack(side='left',fill='both',expand=True);sb=ttk.Scrollbar(frame,command=lb.yview);sb.pack(side='right',fill='y');lb.configure(yscrollcommand=sb.set)
-        for pkg in available:lb.insert('end',pkg)
+        frame=ttk.Frame(w);frame.pack(fill='both',expand=True,padx=10)
+        tree=ttk.Treeview(frame,columns=('package','note'),selectmode='extended',height=10,style='Apps.Treeview');tree.heading('#0',text='Application');tree.heading('package',text='Package ID');tree.heading('note',text='Metadata');tree.column('#0',width=190);tree.column('package',width=205);tree.column('note',width=235);tree.pack(side='left',fill='both',expand=True)
+        sb=ttk.Scrollbar(frame,command=tree.yview);sb.pack(side='right',fill='y');tree.configure(yscrollcommand=sb.set)
+        ttk.Style(w).configure('Apps.Treeview',rowheight=34)
+        generic=tk.PhotoImage(master=w,width=28,height=28);generic.put('#60758a',to=(3,3,25,25));generic.put('#e2e8f0',to=(8,8,20,20));tree.icons=[generic]
+        for info in available:
+            image=generic
+            if info.icon:
+                try:image=tk.PhotoImage(master=w,data=base64.b64encode(info.icon).decode('ascii'));tree.icons.append(image)
+                except tk.TclError:pass
+            tree.insert('', 'end',iid=info.package,text=info.label,image=image,values=(info.package,info.note))
         def submit():
-            chosen=[available[i] for i in lb.curselection()]
+            chosen=list(tree.selection())
             if not chosen:return
             if not messagebox.askyesno('Confirm installations',f'Install {len(chosen)} selected packages on {b} from {a}? Existing packages are checked and skipped. No app data is copied.',parent=w):return
             w.destroy();self.set_busy(True);self.stop.clear();self.cancel.configure(state='normal');parent=self.parent.get()
@@ -184,7 +207,7 @@ class App:
         if not a or not b or a==b:messagebox.showerror('Select phones','Choose two different ready devices.',parent=self.root);return
         w=tk.Toplevel(self.root); w.title('Personal data and app backups'); w.geometry('760x500'); w.transient(self.root); w.grab_set()
         ttk.Label(w,text='Export on the source first, then copy and verify the backup over USB. Import on the destination yourself. No database is changed by the desktop app.',wraplength=680).pack(padx=12,pady=10,anchor='w')
-        keys=list(ADAPTERS)
+        keys=[k for k in ADAPTERS if not k.startswith('companion_')]
         combo=ttk.Combobox(w,values=[ADAPTERS[k].label for k in keys],state='readonly',width=48);combo.pack(anchor='w',padx=12)
         instruction=tk.StringVar(); label=ttk.Label(w,textvariable=instruction,wraplength=680,justify='left');label.pack(anchor='w',padx=12,pady=14)
         def update(_=None):
@@ -201,7 +224,20 @@ class App:
             threading.Thread(target=job,daemon=True).start()
         ttk.Button(w,text='Find exports in source Download',command=find).pack(anchor='w',padx=12,pady=6)
         ttk.Button(w,text='Compare pre/post-import SMS/MMS backups',command=lambda:self.compare_message_dialog(w)).pack(anchor='w',padx=12,pady=6)
+        ttk.Button(w,text='Compare pre/post-import contacts, calendar or calls',command=lambda:self.compare_personal_dialog(w,keys[combo.current()])).pack(anchor='w',padx=12,pady=6)
         ttk.Button(w,text='WhatsApp migration instructions',command=lambda:messagebox.showinfo('WhatsApp — separate migration','Use WhatsApp’s built-in Android-to-Android chat transfer on the old phone and scan the QR code on the new phone. Follow WhatsApp’s setup and permission prompts. This desktop app does not read or restore WhatsApp databases. Keep the old phone intact until chats and media are checked.\n\nhttps://faq.whatsapp.com/209942271778103/',parent=w)).pack(anchor='w',padx=12)
+    def compare_personal_dialog(self,w,key):
+        if key not in ('contacts','calendar','calls'):
+            messagebox.showinfo('Select data type','Select contacts, calendar or call history in the dropdown first.',parent=w);return
+        before=filedialog.askopenfilename(parent=w,title='Choose original source export')
+        if not before:return
+        after=filedialog.askopenfilename(parent=w,title='Choose fresh export after importing on destination')
+        if not after:return
+        w.destroy();self.set_busy(True);self.summary.set('Comparing local export records…')
+        def job():
+            try:self.q.put(('personalcompare',compare_exports(key,before,after)))
+            except Exception as e:self.q.put(('error',str(e)))
+        threading.Thread(target=job,daemon=True).start()
     def compare_message_dialog(self,w):
         before=filedialog.askopenfilename(parent=w,title='Choose source message archive',filetypes=[('ZIP archives','*.zip')])
         if not before:return
@@ -238,9 +274,9 @@ class App:
         path=filedialog.askdirectory(parent=self.root,title='Choose interrupted source backup directory',initialdir=self.parent.get())
         if not path:return
         if not messagebox.askyesno('Resume backup',f'Read-only backup from {a} into {path}? No destination writes will occur.',parent=self.root):return
-        self.invalidate();self.set_busy(True);self.stop.clear();self.cancel.configure(state='normal')
+        expected=identity(next(d for d in self.devices if d.serial==a)); options=self.recovery_options();self.invalidate();self.set_busy(True);self.stop.clear();self.cancel.configure(state='normal')
         def job():
-            try:self.q.put(('backupdone',source_backup(self.adb,a,Path(path).parent,session=path,report=lambda x:self.q.put(('log',x)),progress=lambda n,t:self.q.put(('progress',(n,t))),stop=self.stop.is_set,telemetry=lambda x:self.q.put(('telemetry',x)))))
+            try:self.q.put(('backupdone',journalled(lambda session,created:source_backup(self.adb,a,Path(path).parent,session=session,report=lambda x:self.q.put(('log',x)),progress=lambda n,t:self.q.put(('progress',(n,t))),stop=self.stop.is_set,telemetry=lambda x:self.q.put(('telemetry',x)),on_created=created),self.adb,expected,session=path,**options)))
             except Exception as e:self.q.put(('error',str(e)))
         threading.Thread(target=job,daemon=True).start()
     def resume_dialog(self):
@@ -256,9 +292,9 @@ class App:
             journal=filedialog.askopenfilename(parent=self.root,initialdir=path,title='Select resume journal',filetypes=[('Resume journals','resume-*.json')])
             if not journal:return
         if not messagebox.askyesno('Confirm resumable restore',f'Restore to {b} using standard media folders? Existing files in the session are hashed before reuse; conflicts stop the transfer. Interrupted files resume from a verified byte offset; conflicting partials are retained.',parent=self.root):return
-        self.invalidate();self.set_busy(True);self.stop.clear();self.cancel.configure(state='normal')
+        expected=identity(next(d for d in self.devices if d.serial==b));options=self.recovery_options();self.invalidate();self.set_busy(True);self.stop.clear();self.cancel.configure(state='normal')
         def job():
-            try:self.q.put(('resumedone',resume_restore(self.adb,b,path,journal,lambda x:self.q.put(('log',x)),lambda n,t:self.q.put(('progress',(n,t))),self.stop.is_set,lambda data:self.q.put(('telemetry',data)))))
+            try:self.q.put(('resumedone',journalled(lambda session,created:resume_restore(self.adb,b,path,session,lambda x:self.q.put(('log',x)),lambda n,t:self.q.put(('progress',(n,t))),self.stop.is_set,lambda data:self.q.put(('telemetry',data)),on_created=created),self.adb,expected,session=journal,**options)))
             except Exception as e:self.q.put(('error',str(e)))
         threading.Thread(target=job,daemon=True).start()
     def request_stop(self):
@@ -286,6 +322,8 @@ class App:
                     self.set_busy(False);self.invalidate();self.transfer_status.set('Source backup verified.');self.summary.set(f'Verified {value["files"]} source files. Use Resumable file restore to copy to destination.');self.logline('Local backup: '+value['backup']);self.root.after(100,self.scan)
                 elif kind=='resumedone':
                     self.set_busy(False);self.transfer_status.set('Verification complete.');self.invalidate();self.summary.set(f'Verified {value["files"]} files; {value["reused"]} reused; {value["newly_copied"]} copied.');self.logline('Resume journal: '+value['journal']);self.root.after(100,self.scan)
+                elif kind=='personalcompare':
+                    self.set_busy(False);self.invalidate();self.summary.set(f'Export comparison ({value["kind"]}): {value["matching"]} matching, {value["missing"]} unmatched source, {value["additional"]} unmatched destination. See scope in log.');self.logline(value['scope']);self.root.after(100,self.scan)
                 elif kind=='messagecompare':
                     self.set_busy(False);self.invalidate();self.summary.set(f'Message comparison: {value["matching"]} matching, {value["missing"]} missing, {value["additional"]} additional. Selected fields only.');self.logline(value['scope']);self.root.after(100,self.scan)
                 elif kind=='exportdone':

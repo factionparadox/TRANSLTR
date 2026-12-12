@@ -32,15 +32,15 @@ def remote_hash(adb,target,path):
     if not m:raise MigrationError('Unexpected remote SHA-256 response.')
     return m.group(1).lower()
 
-def resume_restore(adb,target,root,session=None,report=lambda s:None,progress=lambda n,t:None,stop=lambda:False,telemetry=lambda x:None):
+def resume_restore(adb,target,root,session=None,report=lambda s:None,progress=lambda n,t:None,stop=lambda:False,telemetry=lambda x:None,on_created=lambda p:None):
     # Host-side exclusive lock serializes restores of the same backup.
     root=Path(root).resolve()
     with (root/'.restore.lock').open('a') as lock:
         try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError as e: raise MigrationError('Another restore is using this backup.') from e
-        return _resume_restore(adb,target,root,session,report,progress,stop,telemetry)
+        return _resume_restore(adb,target,root,session,report,progress,stop,telemetry,on_created)
 
-def _resume_restore(adb,target,root,session,report,progress,stop,telemetry):
+def _resume_restore(adb,target,root,session,report,progress,stop,telemetry,on_created):
     root,m=inspect_backup(root)
     paths={k:safe_relative(k) for k in m['files']}
     signature=manifest_digest(root)
@@ -59,6 +59,7 @@ def _resume_restore(adb,target,root,session,report,progress,stop,telemetry):
         for folder in m['folders']:
             adb.require(target);adb.shell(target,'mkdir','-p','/sdcard/'+folder);adb.shell(target,'mkdir','/sdcard/'+folder+'/Migration-'+token)
         save_json(session,state)
+    on_created(session)
     if not ID.fullmatch(token):raise MigrationError('Invalid resume identifier.')
     total=sum(v['bytes'] for v in m['files'].values()); done=0; newly=0; skipped=0; start=time.monotonic(); verified=[]; transmitted=0
     def check():

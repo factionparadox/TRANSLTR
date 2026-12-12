@@ -24,8 +24,8 @@ with tempfile.TemporaryDirectory() as t:
         with zipfile.ZipFile(path,'w') as z:
             z.writestr('messages.ndjson',''.join(json.dumps(r)+'\n' for r in records));z.writestr('data/image.png',b'synthetic bytes')
     write(src,[SMS,MMS]);wait(root,lambda:len(app.labels)==2 and not app.scanning);app.parent.set(t);app.structured.invoke()
-    combo=next(w for w in descendants(root) if w.winfo_class()=='TCombobox' and ADAPTERS['companion_messages'].label in w.cget('values'))
-    combo.current(list(ADAPTERS).index('companion_messages'));combo.event_generate('<<ComboboxSelected>>');button(root,'Find exports in source Download').invoke()
+    combo=next(w for w in descendants(root) if w.winfo_class()=='TCombobox' and ADAPTERS['messages'].label in w.cget('values'))
+    combo.current(list(ADAPTERS).index('messages'));combo.event_generate('<<ComboboxSelected>>');button(root,'Find exports in source Download').invoke()
     wait(root,lambda:any(isinstance(w,tk.Listbox) for w in descendants(root)))
     lb=next(w for w in descendants(root) if isinstance(w,tk.Listbox));lb.selection_set(0)
     with patch('desktop.messagebox.askyesno',return_value=True):button(root,'Copy and verify selected export').invoke()

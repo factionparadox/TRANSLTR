@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import tempfile, time, tkinter as tk
+from tkinter import ttk
 from pathlib import Path
 from unittest.mock import patch
 from desktop import App
@@ -21,9 +22,9 @@ with tempfile.TemporaryDirectory() as t:
     root=tk.Tk(); fake=AppFake(Path(t)); app=App(root,fake)
     wait(root,lambda: len(app.labels)==2 and not app.scanning)
     app.parent.set(t); app.list_apps()
-    wait(root,lambda:any(isinstance(w,tk.Listbox) for w in descendants(root)))
-    lb=next(w for w in descendants(root) if isinstance(w,tk.Listbox)); assert lb.size()==1; assert lb.get(0)=='org.example.app'; assert not lb.curselection()
-    lb.selection_set(0)
+    wait(root,lambda:any(isinstance(w,ttk.Treeview) and w is not app.tree for w in descendants(root)))
+    lb=next(w for w in descendants(root) if isinstance(w,ttk.Treeview) and w is not app.tree); assert lb.get_children()==('org.example.app',); assert not lb.selection()
+    lb.selection_set('org.example.app')
     button=next(w for w in descendants(root) if w.winfo_class()=='TButton' and w.cget('text')=='Install selected apps')
     with patch('desktop.messagebox.askyesno',return_value=True): button.invoke()
     wait(root,lambda:not app.busy and '1 installed' in app.summary.get()); assert fake.installs[0][0]=='FP6';assert float(app.progress['value'])==100
