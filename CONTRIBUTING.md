@@ -2,7 +2,7 @@
 
 TRANSLTR is an independent GPL-3.0-or-later project. Keep migration local, explicit and non-destructive. Do not commit phone exports, backup journals, personal data, credentials or vault contents. The ignore file is a convenience, not a security boundary; review `git status` and staged diffs before committing.
 
-Run the unit tests with `python3 -m unittest discover -v`. GUI smoke tests require Tk and a display (or `xvfb-run -a python3 gui_smoke.py`, repeated for each `gui_*smoke.py`). Consult HARDWARE-TESTS.md for actual device and vault validation; simulated tests do not substitute for these.
+Run the tests with `python3 -m unittest discover -s tests -v`. The end-to-end tests need `mksh`, `toybox`, `unshare` and coreutils `dd` (they skip themselves otherwise); set `TRANSLTR_THOROUGH=1` to test every disconnect point. GUI smoke tests require Tk and a display: `for f in tests/gui_*smoke.py; do xvfb-run -a python3 $f; done`. Format with `black -l 110`. Consult HARDWARE-TESTS.md for actual device and vault validation; simulated tests do not substitute for these.
 
 ## Hosting
 

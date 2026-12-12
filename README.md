@@ -10,7 +10,7 @@ Independent GPL-3.0-or-later local Linux application. Development build; not har
 
 ## Version and history
 
-Current version: **0.10.1** (naming and packaging update to v0.10.0). The Git history reconstructs ten development snapshots from the original archives; those tags are not original historical commits or release certifications. Earlier backup directory names, journals, format identifiers and vault behaviour are intentionally unchanged. The new package conflicts with the former `android-migration` package; remove the old package before installing if your package manager asks. Keep your backup vault separately.
+Current version: **0.11.0**. The Git history reconstructs ten development snapshots from the original archives; those tags are not original historical commits or release certifications. Earlier backup directory names, journals, format identifiers and vault behaviour are intentionally unchanged. The new package conflicts with the former `android-migration` package; remove the old package before installing if your package manager asks. Keep your backup vault separately.
 
 See [CHANGELOG.md](CHANGELOG.md) for snapshot history and [CONTRIBUTING.md](CONTRIBUTING.md) for development and publication.
 
@@ -28,15 +28,27 @@ The main GUI opens in encrypted mode. Choose **Yes** to initialise a private, em
 
 The utility delegates encryption to upstream gocryptfs (default forward-mode configuration, encrypted names). The passphrase is sent over an anonymous stdin pipe; it is not stored in command-line arguments, a password file, application logs or environment variables. The application checks the mount identity, restricts managed backup and recovery paths to the mounted workspace, and stores media, APKs, export files, journals, manifests, verification scratch files and temporary metadata APKs there. Reopening the same vault makes saved journals available again, despite a new temporary mountpoint. The application refuses to start encrypted mode when the dependencies or mount are unavailable; there is no silent plaintext fallback. Closing the GUI normally unmounts the vault; a failed unmount is reported and can be retried. Do not force/lazy-unmount the vault during an operation. After a crash or forced exit, it may still be mounted; use `findmnt -t fuse.gocryptfs` and `fusermount3 -u <mountpoint>` (or `fusermount -u`) once no program is using it. No automatic recursive deletion is performed.
 
-This protects stored backups while locked, not against a compromised or privileged host while unlocked. File sizes, counts and some filesystem metadata remain visible; plaintext can exist in RAM, swap, crash dumps, phone exports, and other programs' files or logs. Use encrypted swap/full-disk encryption for stronger host protection. The utility does not encrypt data on either phone or previously created v0.9 backups. `--unencrypted` explicitly opts out (with confirmation) for a user-managed filesystem. The legacy `migrate.py` CLI is not a managed encrypted workflow; use the GUI instead. Do not import old plaintext backups by pointing to them outside the vault; copy them into an unlocked vault manually and handle old copies separately. Export comparison inputs must also be inside the vault in encrypted mode. This is not a cryptographic audit. See HARDWARE-TESTS.md for real vault checks; the development environment lacks FUSE and gocryptfs.
+This protects stored backups while locked, not against a compromised or privileged host while unlocked. File sizes, counts and some filesystem metadata remain visible; plaintext can exist in RAM, swap, crash dumps, phone exports, and other programs' files or logs. Use encrypted swap/full-disk encryption for stronger host protection. The utility does not encrypt data on either phone or previously created v0.9 backups. `--unencrypted` explicitly opts out (with confirmation) for a user-managed filesystem. The legacy `migrate.py` CLI is not a managed encrypted workflow; use the GUI instead. Do not import old plaintext backups by pointing to them outside the vault; copy them into an unlocked vault manually and handle old copies separately. Export comparison inputs must also be inside the vault in encrypted mode. This is not a cryptographic audit. Creating, writing, locking, reopening, wrong-passphrase refusal and a whole migration into the vault are tested with real gocryptfs and FUSE (`tests/test_vault_real.py`); HARDWARE-TESTS.md lists the checks to repeat on your own computer.
 
 ## Linux packages
 
-* Debian/Ubuntu: `sudo apt install ./transltr_0.10.1-1_all.deb` from the package directory. Tested package construction and extraction on Debian, not a clean dependency installation.
+* Debian/Ubuntu: `sudo apt install ./transltr_0.11.0-1_all.deb` from the package directory. Tested package construction and extraction on Debian, not a clean dependency installation.
 * Arch: extract the separate Arch build bundle, enter its directory and run `makepkg -si` as a normal user. The recipe declares dependencies and verifies the bundled source checksum. `makepkg` is unavailable in the development environment; this recipe has not been built by Arch's toolchain here.
 * Other Linux: extract source and run `python3 desktop.py` after installing Python 3.11+, Tk, ADB, gocryptfs and FUSE. `sh packaging/install-tree.sh STAGING_ROOT` stages the application, launcher, desktop entry, icon and docs for your own packaging. Do not run it against the live filesystem root.
 
 Launch `transltr` from the desktop menu or terminal after installation. No Android companion APK, Gradle or SDK platform is needed. AAPT/AAPT2 and Pillow remain optional for app metadata.
+
+## Check your phones first
+
+With both phones prepared and connected (below), run:
+
+```
+transltr-check --exercise
+```
+
+(or `python3 hardware_check.py --exercise` from the source folder). It confirms both phones are ready and that their shells have every command TRANSLTR uses. It then rehearses a transfer: on the S24 it only reads one existing file and never prints its name, and on the Fairphone it writes a synthetic test file into one new folder in Download, after a single y/n keypress. Without `--exercise` it only checks readiness. Nothing is ever written to the S24.
+
+You do not need a spare phone. TRANSLTR never writes to, moves or deletes anything on the source phone; the only phone it writes to is the destination, and only into new folders.
 
 ## Phone preparation
 
@@ -48,7 +60,7 @@ Launch `transltr` from the desktop menu or terminal after installation. No Andro
 
 ## Media migration
 
-Select shared directories and an existing private backup location. Click **Check readiness & space**, then **Begin verified transfer** and confirm direction. Default **Resumable standard folders** mode creates a source snapshot inventory of paths, sizes and SHA-256 hashes, transfers files in 4 MiB chunks, checks the local backup, and restores into `Music/Migration-<id>`, `DCIM/Migration-<id>`, etc. Existing destination files are not merged, deduplicated or overwritten. Both directions preserve verified partial files and rehash partial prefixes before continuing. Avoid modifying either device's migration files during the operation. No atomic source snapshot is possible. Source files are never deleted. The other two legacy layouts perform folder-level backup/copy/readback and do not support automatic reconnection. Android media scanning and application indexing are not guaranteed.
+Select shared directories and an existing private backup location. Click **Check readiness & space**, then **Begin verified transfer** and confirm direction. Default **Resumable standard folders** mode creates a source snapshot inventory of paths, sizes, dates and SHA-256 hashes (hashed on the phone, many files per command), copies files to the computer (small files several at a time, large ones in 4 MiB chunks), checks the local backup, and restores into `Music/Migration-<id>`, `DCIM/Migration-<id>`, etc. Each restored file keeps its original date, so galleries sort old photos and screenshots correctly; if a phone refuses the date, the file is still copied and verified. Gallery thumbnail caches (`.thumbnails`) and Android's recycle bin (`.trashed-*`) are not copied. Photos taken or files downloaded on the S24 after indexing are listed in the log and left for a later run; they do not stop the backup. Existing destination files are not merged, deduplicated or overwritten. Both directions preserve verified partial files and rehash partial prefixes before continuing. Avoid modifying either device's migration files during the operation. No atomic source snapshot is possible. Source files are never deleted. The other two legacy layouts perform folder-level backup/copy/readback and do not support automatic reconnection. Android media scanning and application indexing are not guaranteed.
 
 **Automatic USB recovery (new in v0.9)** is enabled by default for resumable media workflows. After a recognised transport interruption with an established journal, the worker polls device discovery, checks the original serial, manufacturer, model and USB transport, and resumes the original journal if that same device is ready. It waits up to roughly two minutes per attempt (individual ADB probes can extend this), up to three retries per phase. Cancel stops the wait cooperatively; retry count is bounded. Corruption, changed files, conflicts and other non-transport failures stop instead of retrying. The app does not silently select a different destination; idle selections are remembered when a device disappears. The initial source and destination phases also check the original device identity and wait for it to return before allocating a new journal. Automatic retry is not applied to errors during initial folder allocation after that check, to APK installs, export copying or provider imports. After a failed automatic recovery, manually select the existing backup or journal. Restarting the process does not automatically restart a transfer. ADB commands can block until their timeout or completion.
 
@@ -59,6 +71,10 @@ Use **Resume interrupted source backup** for the saved source directory containi
 Choose **Select and migrate apps**. Missing third-party apps appear with package ID, name (when resolvable) and a raster icon (when supported). The program uses `pm path`, copies the base APK temporarily, and calls `aapt2 dump badging` or `aapt dump badging` locally; it never executes the APK. The scan can be slow and skips base APKs larger than 256 MiB. Adaptive/vector icons, split-only resources, missing metadata and localized labels may be unresolved; generic icons and package IDs are displayed instead. No online metadata lookup or SDK download occurs. Temporary APKs are removed after inspection. The app list does not classify applications by privacy; deselect any you don't want. Nothing is selected by default.
 
 Confirmed installation extracts base and split APKs and records hashes. Existing packages are skipped and ADB's `-R` option prevents replacement. Installation is not proof of app launch or account compatibility. Private data, authentication tokens, DRM, banking and credentials cannot be cloned by this process. APK copies and reports remain in the host backup folder.
+
+## Leaving Google: what a USB copy cannot move
+
+Some things are not files on the S24. The **Leaving Google: checklist** button lists them: two-factor codes (move them before anything else), photos that exist only in Google Photos, Google account data (use Google Takeout), Samsung Notes and Health, chats with their own transfer, banking apps, wallet cards and eSIMs. Keep the S24 intact until you have checked everything on the Fairphone.
 
 ## Personal data and app backups — no custom APK
 
@@ -82,7 +98,9 @@ After importing, make a fresh independent export of the destination on the phone
 
 ## Validation
 
-`python3 -m unittest discover -v` runs desktop unit tests. On a Linux display or Xvfb, run the `gui_*smoke.py` tests individually. The included `test-results.txt` records actual executed tests. These are simulated phone tests and synthetic archives/metadata, not physical Android tests. ADB and AAPT2 are unavailable in the development environment. Actual badging output from the S24, real USB operations and Android provider imports are unverified. Run `python3 hardware_check.py` for read-only readiness, or see HARDWARE-TESTS.md for the opt-in synthetic-file hardware exercise and manual provider roundtrip checks. Native provider instrumentation is out of scope now that no custom APK is required; no provider test is marked passed.
+`python3 -m unittest discover -s tests -v` runs the tests. Most use simulated phones in Python. The end-to-end tests go further: they use fake phones (`tests/fakephone`) where every command TRANSLTR sends is run by Android's own shell (mksh) and toybox utilities, in a private mount namespace. These tests pull the "cable" on either phone at many different moments and check that each migration still completes with identical contents and dates, and that no command that could write was ever sent to the source. They need `mksh`, `toybox`, `unshare` and coreutils `dd`, and skip themselves otherwise. `TRANSLTR_THOROUGH=1` tests every disconnect point (about ten minutes). The encrypted vault is tested with real gocryptfs and FUSE where available. On a Linux display or Xvfb, run the `tests/gui_*smoke.py` files individually; `tests/gui_endtoend_smoke.py` drives the real GUI and ADB wrapper against the fake phones.
+
+What is still unverified: real phones. The fake phones run the same shell and tools as Android but are not Android: storage permissions, MediaStore indexing and Samsung-specific behaviour are not reproduced. `transltr-check --exercise` (above) is the real-hardware check; HARDWARE-TESTS.md has the full checklist. No provider test is marked passed.
 
 ## References
 

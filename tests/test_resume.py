@@ -1,0 +1,110 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import tempfile
+import unittest
+from pathlib import Path
+
+from engine import MigrationError
+from migrate import save_json, tree_hash
+from resume import resume_restore, safe_relative
+from shellfake import ShellFake, needs_shell
+
+ResumeFake = ShellFake  # name used by the GUI smoke tests
+
+
+@needs_shell
+class TestResume(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.adb = ShellFake(self.root)
+        self.backup = self.root / "backup"
+        d = self.backup / "files/Music"
+        d.mkdir(parents=True)
+        (d / "a.flac").write_bytes(b"a")
+        (d / "b.flac").write_bytes(b"bcdef")
+        files = tree_hash(self.backup / "files")
+        save_json(
+            self.backup / "manifest.json",
+            {
+                "format": 1,
+                "source": "S24",
+                "folders": ["Music"],
+                "files": files,
+                "mtimes": {"Music/a.flac": 1500000000},
+            },
+        )
+
+    def restore(self, journal=None):
+        return resume_restore(self.adb, "FP6", self.backup, journal)
+
+    def test_restart_skips_verified(self):
+        self.adb.fail_second = True
+        with self.assertRaisesRegex(MigrationError, "disconnect"):
+            self.restore()
+        journal = next(self.backup.glob("resume-*.json"))
+        self.adb.fail_second = False
+        result = self.restore(journal)
+        self.assertEqual(result["reused"], 1)
+        self.assertEqual(result["newly_copied"], 1)
+        self.assertFalse(list(self.root.glob("FP6/sdcard/Music/Migration-*/.migration-*.part")))
+        # The interrupted file resumed from its verified partial length.
+        self.assertEqual(self.adb.sent, [1, 2, 3])
+        self.assertEqual(next(self.root.glob("FP6/sdcard/Music/Migration-*/b.flac")).read_bytes(), b"bcdef")
+
+    def test_date_restored(self):
+        self.restore()
+        a = next(self.root.glob("FP6/sdcard/Music/Migration-*/a.flac"))
+        self.assertEqual(int(a.stat().st_mtime), 1500000000)
+
+    def test_rehash_conflict(self):
+        r = self.restore()
+        p = next(self.root.glob("FP6/sdcard/Music/Migration-*/a.flac"))
+        p.write_bytes(b"edited")
+        with self.assertRaisesRegex(MigrationError, "conflicts"):
+            self.restore(r["journal"])
+        self.assertEqual(p.read_bytes(), b"edited")
+
+    def test_manifest_changed(self):
+        r = self.restore()
+        p = self.backup / "manifest.json"
+        p.write_text(p.read_text() + "\n")
+        with self.assertRaisesRegex(MigrationError, "does not match"):
+            self.restore(r["journal"])
+
+    def test_same_device(self):
+        with self.assertRaises(MigrationError):
+            resume_restore(self.adb, "S24", self.backup)
+
+    def test_path(self):
+        for p in ["Music/../x", "/Music/x", "Music", "Music/a//b", "Music/a\nb"]:
+            with self.assertRaises(MigrationError):
+                safe_relative(p)
+
+    def test_hash_failure(self):
+        self.adb.corrupt = True
+        with self.assertRaisesRegex(MigrationError, "hash mismatch|partial length"):
+            self.restore()
+        self.assertFalse(list(self.root.glob("FP6/sdcard/Music/Migration-*/a.flac")))
+
+    def test_existing_folder_never_reused(self):
+        self.restore()
+        before = sorted(self.root.glob("FP6/sdcard/Music/Migration-*"))
+        self.restore()
+        self.assertEqual(len(sorted(self.root.glob("FP6/sdcard/Music/Migration-*"))), len(before) + 1)
+
+    def test_link_in_destination_refused(self):
+        self.adb.fail_second = True
+        with self.assertRaises(MigrationError):
+            self.restore()
+        self.adb.fail_second = False
+        part = next(self.root.glob("FP6/sdcard/Music/Migration-*/.migration-*.part"))
+        part.unlink()
+        part.symlink_to("/sdcard/Download/keep.txt")
+        with self.assertRaisesRegex(MigrationError, "Unexpected destination object"):
+            self.restore(next(self.backup.glob("resume-*.json")))
+        self.assertEqual(self.adb.path("FP6", "/sdcard/Download/keep.txt").read_text(), "keep")
+
+
+if __name__ == "__main__":
+    unittest.main()

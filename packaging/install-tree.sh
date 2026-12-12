@@ -12,6 +12,7 @@ for f in desktop.py engine.py migrate.py extensions.py structured.py resume.py s
   install -m 644 "$f" "$root/usr/share/transltr/$f"
 done
 install -m 755 packaging/transltr "$root/usr/bin/transltr"
+install -m 755 packaging/transltr-check "$root/usr/bin/transltr-check"
 install -m 644 packaging/transltr.desktop "$root/usr/share/applications/transltr.desktop"
 install -m 644 packaging/transltr.svg "$root/usr/share/icons/hicolor/scalable/apps/transltr.svg"
 install -m 644 README.md HARDWARE-TESTS.md "$root/usr/share/doc/transltr/"

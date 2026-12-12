@@ -1,79 +1,194 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Opt-in USB smoke check with a known synthetic fixture, never personal data.
-Default: read-only device discovery. --make-fixture: local only. --exercise: requires
-one Samsung and one Fairphone, explicit confirmation; writes only a new target folder.
+"""Check both real phones before a migration, without risking any data.
+
+Default: read-only discovery and a check that each phone's shell has the
+commands TRANSLTR relies on.
+
+--exercise: also rehearse a transfer. On the source it only reads one existing
+file (its name and contents are never printed). On the destination it writes a
+synthetic test file into one new folder, stops half-way on purpose, resumes,
+and checks that the file's date can be restored. Your own data is not used on
+the destination, and nothing is written to the source.
 """
-import argparse, hashlib, json, os, tempfile, uuid
+
+import argparse
+import hashlib
+import json
+import shlex
+import sys
+import tempfile
+import uuid
 from pathlib import Path
+
+from chunks import (
+    CHUNK,
+    check_tools,
+    explain,
+    finalise_script,
+    remote_hash,
+    remote_prefix_hash,
+    transfer_partial,
+    q,
+)
 from engine import USBADB, MigrationError, default_pair
-from source_backup import read_range, stat_size, remote_prefix_hash
-from resume import remote_hash, exists
-from chunks import CHUNK, transfer_partial
+from source_backup import index, list_files, read_many, read_range
 
-NAME='migration-hardware-fixture.bin'
-# Include every byte value, NUL and CR/LF; use >2 chunks and a non-aligned tail.
-FIXTURE=(bytes(range(256))*((2*CHUNK)//256))+bytes(range(37))
-SHA=hashlib.sha256(FIXTURE).hexdigest()
+NAME = "transltr-hardware-fixture.bin"
+# Every byte value, NUL and CR/LF; more than two chunks and a non-aligned tail.
+FIXTURE = bytes(range(256)) * ((2 * CHUNK) // 256) + bytes(range(37))
+SHA = hashlib.sha256(FIXTURE).hexdigest()
+MTIME = 1500000000
 
-def make_fixture(parent):
-    p=Path(parent)/NAME
-    with p.open('xb') as f:f.write(FIXTURE)
-    return p
+
+def confirm(question):
+    """A single y/n keypress; anything else counts as no."""
+    print(question + " [y/N] ", end="", flush=True)
+    if not sys.stdin.isatty():
+        answer = sys.stdin.read(1)
+    else:
+        import termios
+        import tty
+
+        fd = sys.stdin.fileno()
+        old = termios.tcgetattr(fd)
+        try:
+            tty.setcbreak(fd)
+            answer = sys.stdin.read(1)
+        finally:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old)
+    print(answer if answer.isprintable() else "")
+    return answer.lower() == "y"
+
 
 def probe(adb):
-    devices=adb.discover()
-    print(json.dumps([{'manufacturer':d.manufacturer,'model':d.model,'state':d.state,'transport':d.transport,'detail':d.detail} for d in devices],indent=2))
-    source,target=default_pair(devices)
-    if not source or not target:raise MigrationError('Expected one ready Samsung and one ready Fairphone; no writes performed.')
-    adb.require_pair(source,target)
-    print('PASS: two distinct USB Android devices are ready. This is not a transfer test.')
-    return source,target
+    devices = adb.discover()
+    print(
+        json.dumps(
+            [
+                {
+                    "manufacturer": d.manufacturer,
+                    "model": d.model,
+                    "android": d.android,
+                    "state": d.state,
+                    "transport": d.transport,
+                    "detail": d.detail,
+                }
+                for d in devices
+            ],
+            indent=2,
+        )
+    )
+    source, target = default_pair(devices)
+    if not source or not target:
+        raise MigrationError("Expected one ready Samsung and one ready Fairphone; nothing was written.")
+    adb.require_pair(source, target)
+    for serial in (source, target):
+        check_tools(adb, serial)
+    print("PASS: both phones are ready over USB and their shells have every command TRANSLTR uses.")
+    return source, target
 
-def exercise(adb,source,target):
-    src='/sdcard/Download/'+NAME
-    def check():adb.require_pair(source,target)
-    check()
-    if stat_size(adb,source,src)!=len(FIXTURE) or remote_hash(adb,source,src)!=SHA:
-        raise MigrationError('Source fixture is absent or different; no destination writes performed.')
-    with tempfile.TemporaryDirectory(prefix='migration-hardware-') as tmp:
-        local=Path(tmp)/NAME
-        with local.open('xb') as f:
-            for offset in range(0,len(FIXTURE),CHUNK):
-                check();f.write(read_range(adb,source,src,offset,min(CHUNK,len(FIXTURE)-offset)))
-        if local.read_bytes()!=FIXTURE or remote_prefix_hash(adb,source,src,CHUNK+3)!=hashlib.sha256(FIXTURE[:CHUNK+3]).hexdigest():
-            raise MigrationError('Source binary or prefix verification failed; no destination writes performed.')
-        print('PASS: source binary reads and non-aligned prefix hash.')
-        print('This will create ONE new test folder on the Fairphone and leave it there. Existing files and source are untouched.')
-        if input('Type TEST to continue: ')!='TEST':raise MigrationError('Cancelled before destination writes.')
-        check();folder='/sdcard/Download/Migration-hardware-'+uuid.uuid4().hex[:12]
-        adb.shell(target,'mkdir',folder); part=folder+'/'+NAME+'.part'; info={'bytes':len(FIXTURE),'sha256':SHA}
-        stopped=False
-        class IntentionalStop(Exception):pass
-        def pause(offset,delta):
-            if offset>=CHUNK:raise IntentionalStop()
-        try:transfer_partial(adb,target,local,part,info,exists,remote_hash,check,pause)
-        except IntentionalStop:stopped=True
-        if not stopped:raise MigrationError('Expected intentional stop did not occur.')
-        if stat_size(adb,target,part)!=CHUNK:raise MigrationError('Incorrect partial size.')
-        print('PASS: intentional stop left a 4 MiB partial file.')
-        offsets=[]
-        transfer_partial(adb,target,local,part,info,exists,remote_hash,check,lambda n,d:offsets.append((n,d)))
-        if not offsets or offsets[0]!=(CHUNK,0) or remote_hash(adb,target,part)!=SHA:raise MigrationError('Resume verification failed.')
-        final=folder+'/'+NAME
-        if exists(adb,target,final):raise MigrationError('Unexpected destination conflict; no overwrite.')
-        adb.shell(target,'mv','-n','-T',part,final)
-        if remote_hash(adb,target,final)!=SHA or remote_hash(adb,source,src)!=SHA:raise MigrationError('Final hash mismatch.')
-        print('PASS: destination resumed from verified offset; final and source SHA-256 match.')
-        print('Synthetic destination retained:',final)
-        print('No phone provider, real media, APK install or actual cable-disconnect test performed.')
+
+def exercise_source(adb, source):
+    """Read one real file in ranges and in a batch; compare hashes. Read-only."""
+    names = []
+    for folder in ("DCIM", "Download", "Pictures", "Music", "Documents"):
+        if adb.folder_size(source, folder) is not None:
+            names += list_files(adb, source, [folder])
+    if not names:
+        raise MigrationError("No files found on the source to test reading with.")
+    records = {}
+    big, small = None, []
+    # Hash only as many files as needed to find one large and a few small ones.
+    for i in range(0, min(len(names), 128), 16):
+        records.update(index(adb, source, names[i : i + 16]))
+        big = next((n for n, r in records.items() if r["bytes"] > CHUNK + 3), None)
+        small = [n for n, r in records.items() if r["bytes"] <= 64 * 1024][:8]
+        if big and small:
+            break
+    if big:
+        info = records[big]
+        path = "/sdcard/" + big
+        first = read_range(adb, source, path, 0, CHUNK)
+        second = read_range(adb, source, path, CHUNK, min(CHUNK, info["bytes"] - CHUNK))
+        if hashlib.sha256(first + second[:3]).hexdigest() != remote_prefix_hash(adb, source, path, CHUNK + 3):
+            raise MigrationError("A ranged read and the phone's own prefix hash disagree.")
+        if info["bytes"] <= 2 * CHUNK and hashlib.sha256(first + second).hexdigest() != info["sha256"]:
+            raise MigrationError("Ranged reads from the source did not match its hash.")
+        print(f"PASS: ranged reads of a {info['bytes'] / 1024**2:.1f} MiB source file.")
+    if small:
+        got = read_many(adb, source, small, records)
+        if any(hashlib.sha256(got[n]).hexdigest() != records[n]["sha256"] for n in small):
+            raise MigrationError("Batched reads from the source did not match their hashes.")
+        print(f"PASS: one batched read of {len(small)} small source files.")
+    print(f"PASS: indexed {len(records)} source files (sizes, dates and SHA-256 on the phone).")
+
+
+def exercise_target(adb, target):
+    folder = "/sdcard/Download/TRANSLTR-hardware-test-" + uuid.uuid4().hex[:12]
+    print(f"This creates one new folder on the destination, {folder}, with a synthetic test file in it.")
+    if not confirm("Continue?"):
+        raise MigrationError("Cancelled before any destination writes.")
+    adb.raw(target, f"mkdir -p /sdcard/Download && mkdir {q(folder)}")
+    part, final = folder + "/." + NAME + ".part", folder + "/" + NAME
+    info = {"bytes": len(FIXTURE), "sha256": SHA}
+    with tempfile.TemporaryDirectory(prefix="transltr-hardware-") as tmp:
+        local = Path(tmp) / NAME
+        local.write_bytes(FIXTURE)
+
+        class IntentionalStop(Exception):
+            pass
+
+        def pause(offset, delta):
+            if offset >= CHUNK:
+                raise IntentionalStop()
+
+        try:
+            transfer_partial(adb, target, local, part, info, lambda: None, pause)
+            raise MigrationError("Expected intentional stop did not occur.")
+        except IntentionalStop:
+            pass
+        print("PASS: intentional stop left a 4 MiB partial file.")
+        offsets = []
+        transfer_partial(
+            adb, target, local, part, info, lambda: None, lambda n, d: offsets.append((n, d)), offset=CHUNK
+        )
+        if not offsets or offsets[0] != (CHUNK, 0):
+            raise MigrationError("Resume did not start from the verified offset.")
+    try:
+        out = adb.raw(target, finalise_script(part, final, len(FIXTURE), SHA, MTIME), timeout=None)
+    except MigrationError as e:
+        raise MigrationError("Publishing the test file failed: " + explain(e)) from e
+    if out != "DONE" or remote_hash(adb, target, final) != SHA:
+        raise MigrationError("Final hash mismatch.")
+    print("PASS: resumed from the verified offset; the final file's SHA-256 matches.")
+    when = adb.raw(target, "stat -c %Y " + shlex.quote(final))
+    if when.strip() == str(MTIME):
+        print("PASS: file dates can be restored on the destination.")
+    else:
+        print(
+            "WARNING: this phone did not accept the restored file date. Files will copy correctly, "
+            "but may show today's date in some apps."
+        )
+    print("Test folder kept so you can look at it:", folder)
+
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);g=p.add_mutually_exclusive_group();g.add_argument('--make-fixture',type=Path,metavar='LOCAL_DIRECTORY');g.add_argument('--exercise',action='store_true');a=p.parse_args()
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--exercise", action="store_true", help="also rehearse a transfer (see above)")
+    p.add_argument("--adb", default="adb", help=argparse.SUPPRESS)
+    a = p.parse_args()
     try:
-        if a.make_fixture is not None:print(make_fixture(a.make_fixture));print('Copy this file manually to the Samsung internal Download folder.');return 0
-        adb=USBADB();source,target=probe(adb)
-        if a.exercise:exercise(adb,source,target)
+        adb = USBADB(a.adb)
+        source, target = probe(adb)
+        if a.exercise:
+            exercise_source(adb, source)
+            exercise_target(adb, target)
         return 0
-    except (MigrationError,OSError,EOFError) as e:print('NOT PASSED:',e);return 2
-if __name__=='__main__':raise SystemExit(main())
+    except (MigrationError, OSError, EOFError) as e:
+        print("NOT PASSED:", e)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

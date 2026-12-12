@@ -1,0 +1,22 @@
+== tests/gui_chunked_smoke.py
+GUI default chunked smoke test passed: backup, multi-chunk transfer, verified destination (simulated phones).
+== tests/gui_endtoend_smoke.py
+GUI end-to-end smoke passed: real ADB wrapper and phone shell, cable pulled mid-transfer, contents and dates verified.
+== tests/gui_extensions_smoke.py
+GUI extension smoke test passed: app list, explicit selection, installation, backup recovery, progress (simulated hardware).
+== tests/gui_messages_smoke.py
+GUI message handoff and local pre/post comparison passed (synthetic archives and simulated phones).
+== tests/gui_metadata_compare_smoke.py
+GUI application metadata display and contact export comparison passed (synthetic PNG and exports).
+== tests/gui_reconnect_smoke.py
+GUI automatic recovery smoke passed: source and destination interruptions, original journals reused, verified media (simulated).
+== tests/gui_resume_smoke.py
+GUI resume smoke test passed: new restore and reuse of verified files (simulated hardware).
+== tests/gui_smoke.py
+GUI smoke test passed: auto-detection, selections, preflight, confirmation and verified copy (simulated hardware).
+== tests/gui_source_resume_smoke.py
+GUI source recovery smoke test passed: source disconnect, journal selection, byte-offset resume and verified destination (simulated phones).
+== tests/gui_structured_smoke.py
+GUI structured smoke test passed: discovery, explicit file selection, verified export, import-pending status (simulated hardware).
+== tests/gui_vault_smoke.py
+Vault GUI smoke passed: simulated vault path confinement, verified transfer and close.

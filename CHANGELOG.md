@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.11.0
+
+- Much faster on real photo libraries: the source is indexed and hashed many files per phone command, small files are read and written in far fewer commands, and the destination needs about one command per small file. On a 302-file test the S24 side went from 2,430 ADB commands to 45, and the Fairphone side from 3,348 to 326.
+- Restored files keep their original dates, in the local backup and on the Fairphone, so galleries sort correctly.
+- Gallery thumbnail caches (`.thumbnails`), Android's recycle bin (`.trashed-*`) and unfinished files (`.pending-*`) are no longer copied.
+- Photos taken or files added on the source during a backup no longer stop it; they are listed for a later run.
+- Automatic recovery now also covers cable pulls before a journal exists and errors adb reports as `closed` or exit 255.
+- `transltr-check`: checks both phones' shells for every command TRANSLTR uses, and with `--exercise` rehearses a transfer without writing to the source or needing a fixture copied onto it. Confirmation is a single y/n keypress.
+- **Check readiness & space** also checks both phones' shells.
+- New **Leaving Google: checklist** for things a USB copy cannot move.
+- Tests: fake phones that run Android's own shell (mksh) and toybox, with disconnects injected at many points; a GUI test through the real ADB wrapper; real gocryptfs vault tests. Tests moved to `tests/`; code reformatted with black.
+
+
 ## 0.10.1 — TRANSLTR
 - Adopt TRANSLTR project, UI, command, desktop entry and package names.
 - Preserve existing data formats and recovery paths.

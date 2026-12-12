@@ -1,5 +1,5 @@
 pkgname=transltr
-pkgver=0.10.1
+pkgver=0.11.0
 pkgrel=1
 pkgdesc='Local Android USB migration with an encrypted backup workspace'
 arch=('any')
@@ -12,7 +12,7 @@ source=("$pkgname-$pkgver.tar.gz")
 sha256sums=('SOURCE_HASH')
 check() {
   cd "$srcdir/$pkgname-$pkgver"
-  python -m unittest discover -v
+  python -m unittest discover -s tests -v
 }
 package() {
   cd "$srcdir/$pkgname-$pkgver"
