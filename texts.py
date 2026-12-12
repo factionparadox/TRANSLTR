@@ -251,8 +251,13 @@ def installed(adb, serial):
         return False
 
 
-def instrument(adb, serial, file=None):
-    cmd = ["am", "instrument", "-w"] + (["-e", "file", file] if file else []) + [RUNNER]
+def instrument(adb, serial, file=None, probe=False):
+    cmd = (
+        ["am", "instrument", "-w"]
+        + (["-e", "file", file] if file else [])
+        + (["-e", "probe", "1"] if probe else [])
+    )
+    cmd.append(RUNNER)
     out = adb.raw(serial, shlex.join(cmd), timeout=1800)
     result = dict(re.findall(r"^INSTRUMENTATION_RESULT: (\w+)=(.*?)\s*$", out, re.M))
     if "error" in result or "dir" not in result:
@@ -341,14 +346,27 @@ class Helper:
                     "The new phone wouldn't let TRANSLTR's message helper be the SMS app for a moment, "
                     "so messages weren't added."
                 )
-            info = instrument(adb, serial)
-            if info.get("default") != "true":
-                raise MigrationError("The message helper isn't the default SMS app after all.")
-            self.dir = info["dir"]
+            self.info = instrument(adb, serial)
+            self.dir = self.info["dir"]
             return self
         except BaseException:
             self.__exit__(None, None, None)
             raise
+
+    def probe(self):
+        """Add one test message and delete it again, proving messages can be added."""
+        try:
+            r = instrument(self.adb, self.serial, probe=True)
+        except MigrationError as e:
+            raise MigrationError(
+                f"{e} (Android says the default SMS app is {self.info.get('default')}; "
+                f"write permission {self.info.get('write_sms')})"
+            ) from e
+        if r.get("probe") != "ok":
+            raise MigrationError(
+                f"The test message wasn't deleted: {r.get('probe')}. Delete it in your SMS app."
+            )
+        return r
 
     def add(self, name, data):
         """Hand one file of messages to the helper; returns its INSTRUMENTATION_RESULT values."""
@@ -406,6 +424,7 @@ def copy_messages(adb, source, target, report=lambda s: None):
     problem = None
     if todo:
         with Helper(adb, target, report) as h:
+            h.probe()
             for n, data in enumerate(batches(todo), 1):
                 r = h.add(f"batch-{n}.jsonl", data)
                 done += int(r.get("copied", 0))

@@ -2,13 +2,16 @@
 package io.github.factionparadox.transltr.sms;
 
 import android.app.Activity;
+import android.app.AppOpsManager;
 import android.app.Instrumentation;
 import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Process;
 import android.provider.Telephony;
 import android.util.Base64;
 import java.io.BufferedReader;
@@ -23,11 +26,14 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * Run by TRANSLTR over USB with `am instrument -w [-e file NAME] PACKAGE/.Import`.
+ * Run by TRANSLTR over USB with `am instrument -w [-e file NAME | -e probe 1] PACKAGE/.Import`.
  *
- * Without a file it only reports the folder TRANSLTR should put message files in.
- * With one, it adds each line of that file (one JSON message per line) to this
- * phone's messages. It never changes or deletes existing messages.
+ * Without arguments it only reports its folder and what Android says about it.
+ * With a file, it adds each line of that file (one JSON message per line) to this
+ * phone's messages. With probe, it adds one test message and deletes that same
+ * message straight away, to prove messages can be added. Every message added is
+ * read back, because Android quietly ignores writes it doesn't allow. Nothing
+ * else is changed or deleted.
  */
 public class Import extends Instrumentation {
     static final String[] SMS = {"address", "date", "date_sent", "type", "read", "seen", "status", "subject", "body"};
@@ -38,11 +44,13 @@ public class Import extends Instrumentation {
     static final String[] PART = {"seq", "ct", "name", "chset", "cid", "cl", "fn", "cd", "ctt_s", "ctt_t", "text"};
 
     private String file;
+    private boolean probe;
 
     @Override
     public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
         file = arguments == null ? null : arguments.getString("file");
+        probe = arguments != null && "1".equals(arguments.getString("probe"));
         start();
     }
 
@@ -57,12 +65,33 @@ public class Import extends Instrumentation {
             if (dir == null) throw new Exception("no app storage folder");
             out.putString("dir", dir.getAbsolutePath());
             String me = ctx.getPackageName();
-            out.putString("default", String.valueOf(me.equals(Telephony.Sms.getDefaultSmsPackage(ctx))));
+            // For diagnosis only: TRANSLTR goes by whether messages actually get added.
+            try {
+                out.putString("default", String.valueOf(Telephony.Sms.getDefaultSmsPackage(ctx)));
+            } catch (Exception e) {
+                out.putString("default", "unknown: " + oneLine(e.toString()));
+            }
+            try {
+                AppOpsManager ops = (AppOpsManager) ctx.getSystemService(Context.APP_OPS_SERVICE);
+                out.putString("write_sms", String.valueOf(ops.checkOpNoThrow("android:write_sms", Process.myUid(), me)));
+            } catch (Exception e) {
+                out.putString("write_sms", "unknown");
+            }
+            ContentResolver cr = ctx.getContentResolver();
+            if (probe) {
+                JSONObject test = new JSONObject();
+                test.put("address", "TRANSLTR");
+                test.put("body", "TRANSLTR test message, deleted straight away");
+                test.put("date", System.currentTimeMillis());
+                test.put("type", 1);
+                test.put("read", 1);
+                test.put("seen", 1);
+                Uri u = addSms(cr, test);
+                int gone = cr.delete(u, null, null);
+                out.putString("probe", gone == 1 ? "ok" : "added but not deleted: " + u);
+            }
             if (file != null) {
-                if (!me.equals(Telephony.Sms.getDefaultSmsPackage(ctx)))
-                    throw new Exception("not the default SMS app");
                 if (file.contains("/")) throw new Exception("bad file name");
-                ContentResolver cr = ctx.getContentResolver();
                 BufferedReader in = new BufferedReader(
                     new InputStreamReader(new FileInputStream(new File(dir, file)), "UTF-8"));
                 try {
@@ -108,8 +137,28 @@ public class Import extends Instrumentation {
         return v;
     }
 
-    static void addSms(ContentResolver cr, JSONObject o) throws Exception {
-        if (cr.insert(Uri.parse("content://sms"), values(o, SMS)) == null) throw new Exception("message refused");
+    /** Android quietly ignores message writes it doesn't allow, so read each one back. */
+    static void mustExist(ContentResolver cr, Uri u, String what) throws Exception {
+        if (u == null) throw new Exception(what + " refused");
+        long id = -1;
+        try {
+            id = ContentUris.parseId(u);
+        } catch (Exception e) {
+            // checked below
+        }
+        Cursor c = id > 0 ? cr.query(u, new String[] {"_id"}, null, null, null) : null;
+        try {
+            if (c == null || !c.moveToFirst())
+                throw new Exception("Android ignored the " + what + " (it only accepts them from the default SMS app)");
+        } finally {
+            if (c != null) c.close();
+        }
+    }
+
+    static Uri addSms(ContentResolver cr, JSONObject o) throws Exception {
+        Uri u = cr.insert(Uri.parse("content://sms"), values(o, SMS));
+        mustExist(cr, u, "message");
+        return u;
     }
 
     static void addMms(Context ctx, ContentResolver cr, JSONObject o) throws Exception {
@@ -137,7 +186,7 @@ public class Import extends Instrumentation {
         ContentValues v = values(m, MMS);
         v.put("thread_id", Telephony.Threads.getOrCreateThreadId(ctx, people));
         Uri msg = cr.insert(Uri.parse("content://mms"), v);
-        if (msg == null) throw new Exception("picture message refused");
+        mustExist(cr, msg, "picture message");
         try {
             long id = ContentUris.parseId(msg);
             if (addrs != null) {

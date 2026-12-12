@@ -2,8 +2,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Stand-in for TRANSLTR's Android message helper (android/sms-helper/.../Import.java)
 when `am instrument` runs it on a fake phone. It does what the real one does:
-reports its folder, refuses unless it's the default SMS app, adds each message
-line by line, and never changes existing messages."""
+reports its folder and what Android says, adds each message line by line and
+reads it back, can add-and-delete one test message (probe), and never changes
+existing messages. Android ignores its writes unless it is the SMS role holder.
+
+/phone/default_lies makes "which app is the default" answer wrongly, as the
+Fairphone 6 on Android 16 did."""
 
 import base64
 import json
@@ -41,6 +45,7 @@ MMS = [
 ]
 ADDR = ["address", "type", "charset"]
 PART = ["seq", "ct", "name", "chset", "cid", "cl", "fn", "cd", "ctt_s", "ctt_t", "text"]
+IGNORED = "Android ignored the message (it only accepts them from the default SMS app)"
 
 
 def out(**values):
@@ -61,15 +66,18 @@ def add(store, table, row):
     return rid
 
 
-def main(file):
+def main(file, probe):
     os.makedirs(DIR, exist_ok=True)
-    default = (
-        open("/phone/sms_role").read().strip() == PACKAGE if os.path.exists("/phone/sms_role") else False
-    )
+    holder = open("/phone/sms_role").read().strip() if os.path.exists("/phone/sms_role") else ""
+    allowed = holder == PACKAGE
+    said = "null" if os.path.exists("/phone/default_lies") else (holder or "null")
+    info = dict(dir=DIR, default=said, write_sms=0 if allowed else 1)
+    if probe:
+        if not allowed:
+            return out(**info, error="java.lang.Exception: " + IGNORED)
+        info["probe"] = "ok"  # added, read back and deleted: nothing left behind
     if file is None:
-        return out(dir=DIR, default=str(default).lower(), copied=0, failed=0)
-    if not default:
-        return out(dir=DIR, error="java.lang.Exception: not the default SMS app")
+        return out(**info, copied=0, failed=0)
     store = json.load(open(STORE)) if os.path.exists(STORE) else {}
     copied = failed = 0
     problem = None
@@ -77,6 +85,8 @@ def main(file):
         if not line.strip():
             continue
         try:
+            if not allowed:
+                raise ValueError(IGNORED)
             o = json.loads(line)
             if o.get("kind") == "mms":
                 people = o.get("recipients") or [
@@ -106,7 +116,7 @@ def main(file):
             failed += 1
             problem = problem or f"java.lang.Exception: {e}"
     json.dump(store, open(STORE, "w"))
-    values = dict(dir=DIR, default="true", copied=copied, failed=failed)
+    values = dict(info, copied=copied, failed=failed)
     if problem:
         values["problem"] = problem
     out(**values)
@@ -114,4 +124,5 @@ def main(file):
 
 if __name__ == "__main__":
     a = sys.argv[1:]
-    main(a[a.index("-e") + 2] if "-e" in a else None)
+    opts = {a[i + 1]: a[i + 2] for i in range(len(a) - 2) if a[i] == "-e"}
+    main(opts.get("file"), opts.get("probe") == "1")

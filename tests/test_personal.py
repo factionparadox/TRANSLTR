@@ -221,6 +221,34 @@ class Personal(unittest.TestCase):
         self.assertEqual(self.phones.provider("F", "sms"), [])
         self.assertHelperGone()
 
+    def test_phone_that_misreports_the_default_sms_app(self):
+        # What the Fairphone 6 on Android 16 did: the switch works, but asking
+        # Android which app is the default gives the wrong answer. That must not matter.
+        (self.phones.base / "F/phone/default_lies").write_text("")
+        r = texts.copy_messages(self.adb, "S", "F")
+        self.assertEqual((r["copied"], r["failed"]), (2, 0))
+        self.assertHelperGone()
+
+    def test_phone_that_ignores_the_helper(self):
+        # The switch seems to work but Android still ignores the helper's writes:
+        # stopped by the test message, before any real message is tried.
+        real = texts.Helper.__enter__
+
+        def enter(h):
+            real(h)
+            (self.phones.base / "F/phone/sms_role").write_text("com.android.messaging\n")
+            return h
+
+        with patch.object(texts.Helper, "__enter__", enter):
+            results = self.copy()
+        line = summary_line(results["messages"])
+        self.assertEqual(results["messages"]["status"], "not copied")
+        self.assertIn("only accepts them from the default SMS app", line)
+        self.assertIn("Android says the default SMS app is", line)
+        self.assertEqual(self.phones.provider("F", "sms"), [])
+        self.assertFalse([e for e in self.phones.log("F") if "-e file" in str(e)])
+        self.assertHelperGone()
+
     def test_messages_go_in_several_batches(self):
         with patch.object(texts, "BATCH_BYTES", 300):
             r = texts.copy_messages(self.adb, "S", "F")

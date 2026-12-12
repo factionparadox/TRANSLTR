@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.17.1
+
+- Fix for the Fairphone 6 on Android 16: the SMS app switch worked, but the helper asked Android whether it was the default SMS app, got the wrong answer and gave up. It now goes by whether messages really get added: before any real message, it adds one test message and deletes it, and it reads back every message it adds.
+- `transltr-check --exercise` does that same test and shows what Android reports, for diagnosis.
+
+
 ## 0.17.0
 
 - Texts and picture messages now really copy. Android only lets the default SMS app add messages, so TRANSLTR includes a small helper app (`android/sms-helper`, GPL-3.0) that it installs on the new phone, makes the SMS app for the minute it takes, then removes, putting your own SMS app back. Picture messages keep their photos, text and group chat.

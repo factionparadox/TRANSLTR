@@ -78,7 +78,7 @@ class RehearsalTests(unittest.TestCase):
         code, out = self.run_check("yy")
         self.assertEqual(code, 0, out)
         self.assertIn("file dates can be restored", out)
-        self.assertIn("PASS: the helper became the SMS app", out)
+        self.assertIn("PASS: the helper added a test message, deleted it", out)
         self.assertIn("PASS: com.android.messaging is the SMS app again", out)
         self.assertNotIn(
             "io.github.factionparadox.transltr.sms", (self.phones.base / "F/phone/packages").read_text()

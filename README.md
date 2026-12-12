@@ -10,7 +10,7 @@ Independent GPL-3.0-or-later local Linux application. Development build; not har
 
 ## Version and history
 
-Current version: **0.17.0**. The Git history reconstructs ten development snapshots from the original archives; those tags are not original historical commits or release certifications. Earlier backup directory names, journals, format identifiers and vault behaviour are intentionally unchanged. The new package conflicts with the former `android-migration` package; remove the old package before installing if your package manager asks. Keep your backup vault separately.
+Current version: **0.17.1**. The Git history reconstructs ten development snapshots from the original archives; those tags are not original historical commits or release certifications. Earlier backup directory names, journals, format identifiers and vault behaviour are intentionally unchanged. The new package conflicts with the former `android-migration` package; remove the old package before installing if your package manager asks. Keep your backup vault separately.
 
 See [CHANGELOG.md](CHANGELOG.md) for snapshot history and [CONTRIBUTING.md](CONTRIBUTING.md) for development and publication.
 
@@ -41,7 +41,7 @@ This protects stored backups while locked, not against a compromised or privileg
 
 ## Linux packages
 
-* Debian/Ubuntu: `sudo apt install ./transltr_0.17.0-1_all.deb` from the package directory. Tested package construction and extraction on Debian, not a clean dependency installation.
+* Debian/Ubuntu: `sudo apt install ./transltr_0.17.1-1_all.deb` from the package directory. Tested package construction and extraction on Debian, not a clean dependency installation.
 * Arch: extract the separate Arch build bundle, enter its directory and run `makepkg -si` as a normal user. The recipe declares dependencies and verifies the bundled source checksum. `makepkg` is unavailable in the development environment; this recipe has not been built by Arch's toolchain here.
 * Other Linux: extract source and run `python3 desktop.py` after installing Python 3.11+, GTK 4 with PyGObject, ADB, gocryptfs and FUSE. `sh packaging/install-tree.sh STAGING_ROOT` stages the application, launcher, desktop entry, icon and docs for your own packaging. Do not run it against the live filesystem root.
 
@@ -88,7 +88,7 @@ Under the file browser, **Also move** has tick boxes for **Contacts**, **Call hi
 * **Contacts, call history and calendars** are read from the old phone's own databases and added to the new phone's through Android's `content` command over USB. Records are only added, never changed or deleted, and running it again adds nothing twice. Calendar events go into a new local calendar called "From the old phone". Contact photos and group memberships are not copied.
 * **Texts and picture messages (SMS and MMS)**, with their photos and group chats. Android only lets the default SMS app add messages, so TRANSLTR installs its own small helper app on the new phone, makes it the SMS app for the minute or so it takes, then puts your own SMS app back and uninstalls the helper. If the run is cut short, the next Transfer or `transltr-check` puts your SMS app back first. A text that arrives during that minute is kept; a picture message that arrives then may not be, so avoid sending yourself any while it runs. The helper's source is in `android/sms-helper`; `android/build-sms-helper.sh` rebuilds it.
 * **Apps**: every app on the old phone that the new one doesn't have is installed. Only the apps, not their data or sign-ins.
-* Phone makers can restrict what USB access may do. `transltr-check` shows what your old phone lets TRANSLTR read, and `transltr-check --exercise` rehearses the SMS app switch on the new phone without adding any messages. Anything blocked is reported at the end without stopping the rest.
+* Phone makers can restrict what USB access may do. `transltr-check` shows what your old phone lets TRANSLTR read, and `transltr-check --exercise` rehearses the SMS app switch on the new phone, adding one test message and deleting it straight away. Anything blocked is reported at the end without stopping the rest.
 
 ## Leaving Google: what a USB copy cannot move
 
