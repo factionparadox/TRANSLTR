@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.17.2
+
+Fixes for a phone dropping off USB part-way through (seen on a real S24, 12 Dec):
+
+- From and To no longer change when a phone drops out. Its box shows nothing until it's back, and the other phone never moves into it.
+- What you ticked is kept: it no longer gets wiped or mixed with the standard folders. Ticks are remembered per phone.
+- Transfer offers to continue an unfinished transfer even when nothing is ticked, using the folders ticked when it started. Before, it would skip the files and only copy contacts and the rest.
+- A dropped phone is waited for until it's back or you press Stop (it used to give up after two minutes), and up to 100 drop-outs in one transfer are ridden out.
+- The "manual recovery" message, with its temporary path, is gone: pressing Transfer carries on.
+
+
 ## 0.17.1
 
 - Fix for the Fairphone 6 on Android 16: the SMS app switch worked, but the helper asked Android whether it was the default SMS app, got the wrong answer and gave up. It now goes by whether messages really get added: before any real message, it adds one test message and deletes it, and it reads back every message it adds.

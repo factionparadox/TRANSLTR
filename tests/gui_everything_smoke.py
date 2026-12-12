@@ -72,6 +72,19 @@ with tempfile.TemporaryDirectory() as t:
     # Everything is ticked by default apart from the files, which you choose.
     assert all(c.get_active() for c in app.extras.values())
     app.choose(["DCIM"])
+    # The S24 drops off USB (as on 12 Dec): From must not become the Fairphone and
+    # the ticks must survive, so it carries on when the S24 is back.
+    phones.set(S, connected=False)
+    app.scan()
+    wait(lambda: not app.scanning and len(app.labels) == 1)
+    assert app.remembered_pair == (S, F), app.remembered_pair
+    assert app.labels.get(app.source.get()) != F and app.labels.get(app.target.get()) == F
+    assert set(app.chosen) == {"DCIM"}, app.chosen
+    phones.set(S, connected=True, return_after=None)
+    app.scan()
+    wait(lambda: not app.scanning and len(app.labels) == 2)
+    assert (app.labels[app.source.get()], app.labels[app.target.get()]) == (S, F)
+    assert set(app.chosen) == {"DCIM"}, app.chosen
     with patch("desktop.confirm", return_value=True):
         app.transfer()
         wait(lambda: not app.busy and not app.auto_start, 120)
@@ -91,6 +104,20 @@ with tempfile.TemporaryDirectory() as t:
     assert phones.provider(F, "sms")[0]["body"] == "hi"
     assert (phones.base / F / "phone/sms_role").read_text().strip() == "com.android.messaging"
     assert "transltr.sms" not in (phones.base / F / "phone/packages").read_text()
+    # An unfinished transfer is offered by Transfer even when nothing is ticked any
+    # more (once, a dropped S24 wiped the ticks, and Transfer then skipped the files).
+    import json
+
+    unfinished_dir = vault / "Android-migration-000000000000"
+    unfinished_dir.mkdir()
+    (unfinished_dir / "source-journal.json").write_text(json.dumps({"source": S, "status": "indexing"}))
+    app.clear_chosen()
+    continued = []
+    with patch("desktop.confirm", return_value=True), patch.object(
+        app, "continue_transfer", continued.append
+    ):
+        app.transfer()
+    assert continued and continued[0]["backup"] == str(unfinished_dir), continued
     root.destroy()
     print(
         "GUI everything smoke passed: files, contacts, calls, calendar, messages and apps in one Transfer; To never becomes the Samsung."

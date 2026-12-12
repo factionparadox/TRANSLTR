@@ -22,13 +22,16 @@ def wait_ready(adb, expected, stop, report, deadline, clock=time.monotonic, slee
     serial = expected[0]
     if announce:
         report(
-            f"USB interrupted. Reconnect {serial}, unlock it and approve debugging if requested. Waiting for the same phone…"
+            f"USB interrupted. Waiting for {serial}: plug it back in, unlock it and approve USB debugging if asked. "
+            "It carries on by itself when the phone is back; press Stop to give up (nothing is lost)."
         )
     while True:
         if stop():
             raise MigrationError("Stopped while waiting for reconnection; journal retained.")
-        if clock() >= deadline:
-            raise MigrationError("Reconnection timed out; journal retained. Use manual recovery.")
+        if deadline is not None and clock() >= deadline:
+            raise MigrationError(
+                "The phone didn't come back in time. Nothing is lost: reconnect it and press Transfer to carry on."
+            )
         try:
             rows = adb.discover()
         except (MigrationError, OSError):
@@ -42,7 +45,7 @@ def wait_ready(adb, expected, stop, report, deadline, clock=time.monotonic, slee
             if announce:
                 report(f"Same phone ready: {serial}. Revalidating saved files and resuming.")
             return
-        sleep(min(2, max(0, deadline - clock())))
+        sleep(2 if deadline is None else min(2, max(0, deadline - clock())))
 
 
 def phase_ready(
@@ -74,7 +77,7 @@ def phase_ready(
         return
     if not enabled:
         raise MigrationError("Original phone is not ready; reconnect it before transfer.")
-    wait_ready(adb, expected, stop, report, clock() + timeout, clock, sleep)
+    wait_ready(adb, expected, stop, report, None if timeout is None else clock() + timeout, clock, sleep)
 
 
 def journalled(
@@ -86,8 +89,8 @@ def journalled(
     enabled=True,
     stop=lambda: False,
     report=lambda s: None,
-    timeout=120,
-    max_retries=3,
+    timeout=None,  # wait for the phone until Stop: the journal keeps everything safe
+    max_retries=100,
     clock=time.monotonic,
     sleep=time.sleep,
 ):
@@ -117,7 +120,6 @@ def journalled(
             ):
                 raise
             retries += 1
-            try:
-                wait_ready(adb, expected, stop, report, clock() + timeout, clock, sleep)
-            except MigrationError as e:
-                raise MigrationError(f'{e}\nRecovery location: {session or "nothing created yet"}') from e
+            wait_ready(
+                adb, expected, stop, report, None if timeout is None else clock() + timeout, clock, sleep
+            )

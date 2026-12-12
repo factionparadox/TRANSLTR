@@ -118,7 +118,7 @@ class ReconnectTests(unittest.TestCase):
 
     def test_timeout(self):
         self.adb.lost = True
-        with self.assertRaisesRegex(MigrationError, "timed out"):
+        with self.assertRaisesRegex(MigrationError, "come back in time.*press Transfer"):
             journalled(
                 lambda s, c: (_ for _ in ()).throw(MigrationError("USB connection lost")),
                 self.adb,
@@ -141,7 +141,7 @@ class ReconnectTests(unittest.TestCase):
             )
 
     def test_no_journal_retry_is_bounded(self):
-        # Nothing was started yet, so waiting and starting again is safe, but only a few times.
+        # Nothing was started yet, so waiting and starting again is safe, but not forever.
         attempts = []
 
         def fail(s, c):
@@ -150,7 +150,29 @@ class ReconnectTests(unittest.TestCase):
 
         with self.assertRaisesRegex(MigrationError, "USB connection lost"):
             journalled(fail, self.adb, identity(self.adb.b), **self.options)
-        self.assertEqual(attempts, [None] * 4)
+        self.assertEqual(attempts, [None] * 101)
+
+    def test_waits_for_the_phone_until_stop_by_default(self):
+        # On 12 Dec the S24 was gone longer than the old two-minute limit while nobody
+        # was watching. Now it waits until the phone is back or Stop is pressed.
+        self.adb.lost = True
+        sleeps = []
+
+        def sleep(n):
+            sleeps.append(n)
+            self.clock.sleep(n)
+
+        options = dict(self.options, sleep=sleep, stop=lambda: len(sleeps) > 3000)
+        del options["timeout"]
+        with self.assertRaisesRegex(MigrationError, "Stopped"):
+            journalled(
+                lambda s, c: (_ for _ in ()).throw(MigrationError("USB connection lost")),
+                self.adb,
+                identity(self.adb.b),
+                session="journal",
+                **options,
+            )
+        self.assertGreater(self.clock.now, 3600)  # over an hour of waiting
 
     def test_phase_wait_before_allocation(self):
         original = self.adb.discover

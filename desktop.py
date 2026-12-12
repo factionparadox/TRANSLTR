@@ -358,7 +358,7 @@ class App:
         window.set_icon_name("transltr")
         window.connect("close-request", self.on_close)
         header = Gtk.HeaderBar()
-        header.set_title_widget(label("TRANSLTR · v0.17.1", "heading", wrap=False))
+        header.set_title_widget(label("TRANSLTR · v0.17.2", "heading", wrap=False))
         window.set_titlebar(header)
         self.help_button = button("How to connect", lambda: inform(self.window, "Phone preparation", HELP))
         header.pack_end(self.help_button)
@@ -423,6 +423,8 @@ class App:
         data = section(page, "2   What to move")
         # A browser of the source phone's storage: open folders, tick folders or files.
         self.chosen = {}  # path -> (is_folder, bytes or None)
+        self.chosen_for = {}  # serial -> what was ticked on that phone
+        self.reading = set()  # (serial, path) being read now
         self.listings = {}  # path -> entries, read once per phone
         self.listed_for = None
         self.browse_path = ""
@@ -682,10 +684,13 @@ class App:
     # ------------------------------------------------------------ choosing what to move
 
     def phone_changed(self, serial):
-        """A different source phone: forget the old choices and read its storage root."""
+        """A different source phone: show its storage, with whatever was ticked on it before."""
+        if self.listed_for:
+            self.chosen_for[self.listed_for] = dict(self.chosen)
         self.listed_for = serial
         self.listings.clear()
         self.chosen.clear()
+        self.chosen.update(self.chosen_for.get(serial, {}))
         self.open_path("")
 
     def open_path(self, path, again=False):
@@ -700,6 +705,7 @@ class App:
             return
         self.show_message("Reading the phone…")
         serial = self.listed_for
+        self.reading.add((serial, path))
 
         def job():
             try:
@@ -792,10 +798,12 @@ class App:
         self.selected.set(f"Ticked: {shown}{total}")
 
     def standard_choices(self):
-        """When the phone's storage can't be read: offer the usual folders, ticked as before."""
+        """When the phone's storage can't be read: offer the usual folders. They are only
+        ticked when nothing else is, so the person's own choices are never changed."""
         self.listings[""] = [(f, True, None) for f in FOLDERS]
-        for f in DEFAULT_FOLDERS:
-            self.chosen.setdefault(f, (True, None))
+        if not self.chosen:
+            for f in DEFAULT_FOLDERS:
+                self.chosen[f] = (True, None)
         if self.browse_path == "":
             self.fill_entries("")
         self.invalidate()
@@ -860,9 +868,11 @@ class App:
                 self.initialized = True
         ready_serials = list(reverse)
         src, dst = old_pair
-        if src not in reverse:
+        # A chosen phone that drops out stays chosen: its box shows nothing until it
+        # comes back, and the other phone never moves into it.
+        if not src:
             src = default_pair(devices)[0] or next((x for x in ready_serials if x != dst), None)
-        if dst not in reverse or dst == src:
+        if not dst or dst == src:
             auto = default_pair(devices)[1]
             dst = auto if auto and auto != src else next((x for x in ready_serials if x != src), None)
         old_pair = (src, dst)
@@ -888,6 +898,8 @@ class App:
         source = self.labels.get(self.source.get())
         if source and source != self.listed_for and not self.busy:
             self.phone_changed(source)
+        elif source and "" not in self.listings and not self.busy and (source, "") not in self.reading:
+            self.open_path(self.browse_path if self.browse_path in self.listings else "")  # it's back
         self.invalidate()
 
     def set_busy(self, value):
@@ -980,6 +992,15 @@ class App:
         parent = self.checked_path(self.parent.get())
         if not parent:
             return
+        found = unfinished(parent, a, b)
+        if found and confirm(
+            self.window,
+            "Unfinished transfer",
+            f"An earlier transfer between these phones did not finish ({found['when']}).\n\n"
+            "Continue it? It carries on with the folders ticked then; files already copied and checked "
+            "are not copied again.\nChoose No to start a new transfer.",
+        ):
+            return self.continue_transfer(found)
         if not self.chosen and not self.extras_chosen():
             error(self.window, "Nothing ticked", "Tick at least one folder, file or kind of data to move.")
             return
@@ -995,15 +1016,6 @@ class App:
                 self.begin("Transferring…")
                 self.run_phases(src, dst, None, None, files=False)
             return
-        found = unfinished(parent, a, b)
-        if found and confirm(
-            self.window,
-            "Unfinished transfer",
-            f"An earlier transfer between these phones did not finish ({found['when']}).\n\n"
-            "Continue it? Files already copied and checked are not copied again.\n"
-            "Choose No to start a new transfer.",
-        ):
-            return self.continue_transfer(found)
         self.auto_start = True
         self.preflight()
 
@@ -1730,8 +1742,13 @@ class App:
             )
         elif kind == "entries":
             serial, path, entries = value
+            self.reading.discard((serial, path))
             if serial != self.listed_for:
                 pass
+            elif entries is None and path == "" and "" in self.listings:
+                pass  # a late failure (the phone dropped out): keep what was read already
+            elif entries is None and path == "" and serial not in self.labels.values():
+                self.show_message("Waiting for the phone to come back, then its storage is read again…")
             elif entries is None and path == "":
                 self.standard_choices()
             elif entries is None:
@@ -2017,7 +2034,7 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     path = setup_logging()
-    say(f"TRANSLTR 0.17.1 starting. Log: {path}")
+    say(f"TRANSLTR 0.17.2 starting. Log: {path}")
     GLib.set_prgname("transltr")
     application = Gtk.Application(application_id=APP_ID, flags=Gio.ApplicationFlags.NON_UNIQUE)
     state = {}
