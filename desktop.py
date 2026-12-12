@@ -4,6 +4,7 @@
 
 import argparse
 import json
+import logging
 import os
 import queue
 import sys
@@ -330,7 +331,7 @@ def run_in_background(work):
 
 
 class App:
-    def __init__(self, window, adb=None, vault=None):
+    def __init__(self, window, adb=None, vault=None, locked=False):
         self.window = window
         self.vault = vault
         self.adb = adb or USBADB()
@@ -347,7 +348,7 @@ class App:
         window.set_icon_name("transltr")
         window.connect("close-request", self.on_close)
         header = Gtk.HeaderBar()
-        header.set_title_widget(label("TRANSLTR · v0.13.0", "heading", wrap=False))
+        header.set_title_widget(label("TRANSLTR · v0.13.1", "heading", wrap=False))
         window.set_titlebar(header)
         self.help_button = button("How to connect", lambda: inform(self.window, "Phone preparation", HELP))
         header.pack_end(self.help_button)
@@ -478,20 +479,15 @@ class App:
         self.advanced.set_child(adv)
         footer.append(self.advanced)
         loc = Gtk.Box(spacing=6)
-        loc.append(
-            label("Encrypted vault workspace:" if vault else "Backup folder (not encrypted):", wrap=False)
-        )
+        self.location_label = label("", wrap=False)
+        loc.append(self.location_label)
         self.entry = Gtk.Entry(hexpand=True)
-        self.entry.set_text(str(vault.data if vault else Path.home()))
         self.parent = text_value(self.entry)
         self.entry.connect("changed", lambda *_: (self.invalidate(), self.show_where()))
         self.browse = button("Browse…", self.browse_dir)
         loc.append(self.entry)
         loc.append(self.browse)
         adv.append(loc)
-        if vault:
-            self.entry.set_editable(False)
-            self.browse.set_sensitive(False)
         modes = Gtk.Box(spacing=12)
         self.layouts = []
         first = None
@@ -526,10 +522,41 @@ class App:
         for w in (self.pre, self.source_resume, self.resume, self.recovery):
             tools.append(w)
         adv.append(tools)
-        self.show_where()
+        self.set_vault(vault)
         window.present()
         GLib.timeout_add(100, self.poll)
-        GLib.timeout_add(50, self._scan_once)
+        self.locked = locked
+        if locked:
+            # Waiting for the vault: nothing can start until it is unlocked.
+            self.set_busy(True)
+            self.phase.set("Unlock your vault to begin")
+            self.where.set("Your backups go into the encrypted vault once it is unlocked.")
+            self.status.set("TRANSLTR looks for phones once the vault is unlocked.")
+            self.summary.set(
+                "TRANSLTR keeps the backup of your phone in an encrypted vault on this computer."
+            )
+        else:
+            GLib.timeout_add(50, self._scan_once)
+
+    def set_vault(self, vault):
+        """Use this vault (None means unencrypted backups in a folder you choose)."""
+        self.vault = vault
+        self.location_label.set_text(
+            "Encrypted vault workspace:" if vault else "Backup folder (not encrypted):"
+        )
+        self.entry.set_text(str(vault.data if vault else Path.home()))
+        self.entry.set_editable(not vault)
+        self.browse.set_sensitive(not vault and not self.busy)
+        self.show_where()
+
+    def unlocked(self, vault):
+        """The vault is open: enable everything and look for phones."""
+        self.locked = False
+        self.set_vault(vault)
+        self.set_busy(False)
+        self.phase.set("")
+        self.summary.set("Connect both phones. TRANSLTR picks the Samsung as the source.")
+        self.scan()
 
     # ------------------------------------------------------------ helpers
 
@@ -1393,7 +1420,7 @@ class App:
 
     def on_close(self, *_):
         """Returning True keeps the window open."""
-        if self.busy:
+        if self.busy and not self.locked:
             inform(self.window, "Still working", "Press Stop and wait for it to finish before closing.")
             return True
         if self.vault:
@@ -1637,6 +1664,40 @@ def open_vault(parent=None):
     return None
 
 
+def log_path():
+    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    return Path(base) / "transltr" / "transltr.log"
+
+
+def setup_logging():
+    """Errors always land in a log file, so a closed terminal never loses them."""
+    path = log_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        handler = logging.FileHandler(path, encoding="utf-8")
+    except OSError:
+        handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    root = logging.getLogger()
+    root.addHandler(handler)
+    root.setLevel(logging.INFO)
+
+    def hook(kind, value, tb):
+        logging.error("Unexpected error", exc_info=(kind, value, tb))
+        sys.__excepthook__(kind, value, tb)
+        say(f"TRANSLTR hit an unexpected error. Details are in {path}")
+
+    sys.excepthook = hook
+    threading.excepthook = lambda a: hook(a.exc_type, a.exc_value, a.exc_traceback)
+    return path
+
+
+def say(message):
+    """A line in the terminal and the log."""
+    print(message, file=sys.stderr, flush=True)
+    logging.info(message)
+
+
 def main():
     parser = argparse.ArgumentParser(description="TRANSLTR — move an Android phone to a new one over USB")
     parser.add_argument(
@@ -1646,30 +1707,44 @@ def main():
     )
     args = parser.parse_args()
     os.umask(0o077)
+    path = setup_logging()
+    say(f"TRANSLTR 0.13.1 starting. Log: {path}")
     GLib.set_prgname("transltr")
     application = Gtk.Application(application_id=APP_ID, flags=Gio.ApplicationFlags.NON_UNIQUE)
     state = {}
 
     def activate(app):
-        vault = None
-        if not args.unencrypted:
-            vault = open_vault()
-            if vault is None:
-                return
-        elif not confirm(
-            None,
-            "Backups will not be encrypted",
-            "Only use this if this computer's disk is already encrypted. Continue?",
-        ):
-            return
+        # The window comes first, so there is always something on screen; the
+        # vault prompt then appears on top of it.
         window = Gtk.ApplicationWindow(application=app)
-        state["app"] = App(window, vault=vault)
-        state["vault"] = vault
-        window.present()
+        state["app"] = App(window, locked=True)
+        GLib.idle_add(lambda: (unlock(window), False)[1])
+
+    def unlock(window):
+        if args.unencrypted:
+            if confirm(
+                window,
+                "Backups will not be encrypted",
+                "Only use this if this computer's disk is already encrypted. Continue?",
+            ):
+                state["app"].unlocked(None)
+                return
+            say("Closed: unencrypted mode was not confirmed.")
+        else:
+            vault = open_vault(window)
+            if vault is not None:
+                state["vault"] = vault
+                say(f"Vault unlocked: {vault.cipher}")
+                state["app"].unlocked(vault)
+                return
+            say("Closed: no vault was opened (the vault question was cancelled or closed).")
+        window.destroy()
 
     application.connect("activate", activate)
     try:
-        return application.run([sys.argv[0]])
+        code = application.run([sys.argv[0]])
+        say("TRANSLTR closed.")
+        return code
     finally:
         vault = state.get("vault")
         if vault and vault.mount is not None:
