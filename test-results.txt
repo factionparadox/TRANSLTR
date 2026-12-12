@@ -1,0 +1,18 @@
+test_existing_backup_refused (test_migrate.MigrationTests.test_existing_backup_refused) ... ok
+test_roundtrip_and_missing (test_migrate.MigrationTests.test_roundtrip_and_missing) ... Backing up Music
+Backup complete: 1 files. Absent folders: ['DCIM']
+Restoring into NEW directory /sdcard/Download/Migration-7ab3cc1be6f4 (no existing media overwritten)
+ok
+test_same_device (test_migrate.MigrationTests.test_same_device) ... Verified 1 files by SHA-256 read-back. Destination: /sdcard/Download/Migration-7ab3cc1be6f4
+Backing up Music
+ok
+test_serial_dispatch (test_migrate.MigrationTests.test_serial_dispatch) ... ok
+test_tampered_backup (test_migrate.MigrationTests.test_tampered_backup) ... Backup complete: 1 files. Absent folders: []
+Backing up Music
+ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 0.019s
+
+OK
+Backup complete: 1 files. Absent folders: []
