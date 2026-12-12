@@ -1,9 +1,22 @@
+test_corruption (test_engine.EngineTest.test_corruption) ... ok
+test_disconnect_before_copy (test_engine.EngineTest.test_disconnect_before_copy) ... ok
+test_discovery_states (test_engine.EngineTest.test_discovery_states) ... ok
+test_host_space (test_engine.EngineTest.test_host_space) ... ok
+test_pair_autoselect (test_engine.EngineTest.test_pair_autoselect) ... ok
+test_pair_no_guess (test_engine.EngineTest.test_pair_no_guess) ... ok
+test_phone_space (test_engine.EngineTest.test_phone_space) ... ok
+test_preflight_missing_and_no_write (test_engine.EngineTest.test_preflight_missing_and_no_write) ... ok
+test_probe_blocked_boot (test_engine.EngineTest.test_probe_blocked_boot) ... ok
+test_probe_unauthorized (test_engine.EngineTest.test_probe_unauthorized) ... ok
+test_same (test_engine.EngineTest.test_same) ... ok
+test_stop (test_engine.EngineTest.test_stop) ... ok
+test_verified_transfer (test_engine.EngineTest.test_verified_transfer) ... ok
 test_existing_backup_refused (test_migrate.MigrationTests.test_existing_backup_refused) ... ok
 test_roundtrip_and_missing (test_migrate.MigrationTests.test_roundtrip_and_missing) ... Backing up Music
 Backup complete: 1 files. Absent folders: ['DCIM']
-Restoring into NEW directory /sdcard/Download/Migration-7ab3cc1be6f4 (no existing media overwritten)
+Restoring into NEW directory /sdcard/Download/Migration-f4c69af7550a (no existing media overwritten)
 ok
-test_same_device (test_migrate.MigrationTests.test_same_device) ... Verified 1 files by SHA-256 read-back. Destination: /sdcard/Download/Migration-7ab3cc1be6f4
+test_same_device (test_migrate.MigrationTests.test_same_device) ... Verified 1 files by SHA-256 read-back. Destination: /sdcard/Download/Migration-f4c69af7550a
 Backing up Music
 ok
 test_serial_dispatch (test_migrate.MigrationTests.test_serial_dispatch) ... ok
@@ -12,7 +25,8 @@ Backing up Music
 ok
 
 ----------------------------------------------------------------------
-Ran 5 tests in 0.019s
+Ran 18 tests in 0.031s
 
 OK
 Backup complete: 1 files. Absent folders: []
+GUI smoke test passed: auto-detection, selections, preflight, confirmation and verified copy (simulated hardware).

@@ -1,0 +1,193 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Local USB migration engine. No root, network pairing, or destructive commands."""
+from dataclasses import dataclass
+from pathlib import Path
+import os, re, shlex, shutil, subprocess, tempfile, uuid
+from migrate import FOLDERS, tree_hash, save_json
+
+class MigrationError(RuntimeError): pass
+
+@dataclass(frozen=True)
+class Device:
+    serial: str
+    state: str
+    model: str = ''
+    manufacturer: str = ''
+    android: str = ''
+    transport: str = ''
+    detail: str = ''
+    @property
+    def ready(self): return self.state == 'ready'
+    @property
+    def label(self): return f'{self.manufacturer} {self.model}'.strip() or self.serial
+
+STATES = {'unauthorized':'Unlock the phone and approve the USB debugging RSA prompt.',
+          'offline':'Reconnect the data cable, unlock the phone and check debugging.',
+          'no permissions':'Linux USB permissions denied. Check udev rules and group membership; do not run as root.',
+          'recovery':'Reboot normally into Android.', 'sideload':'Exit sideload and boot Android normally.',
+          'bootloader':'Boot Android normally.', 'rescue':'Boot Android normally.'}
+
+def usb_serials():
+    found=set()
+    for p in Path('/sys/bus/usb/devices').glob('*/serial'):
+        try: found.add(p.read_text().strip())
+        except OSError: pass
+    return found
+
+def parse_devices(output, usb_ids=None):
+    usb_ids = usb_serials() if usb_ids is None else usb_ids
+    devices=[]
+    for line in output.splitlines():
+        line=line.strip()
+        if not line or line.startswith(('List of devices','*')): continue
+        parts=line.split()
+        if len(parts)<2: continue
+        serial=parts[0]; state='no permissions' if parts[1:3]==['no','permissions'] else parts[1]
+        fields=dict(p.split(':',1) for p in parts[2:] if ':' in p)
+        usb=('usb' in fields or serial in usb_ids) and not serial.startswith('emulator-')
+        transport='USB' if usb else 'Unverified / non-USB'
+        devices.append(Device(serial,state,fields.get('model','').replace('_',' '),transport=transport,detail=STATES.get(state,'')))
+    return devices
+
+class USBADB:
+    def __init__(self, executable='adb'):
+        self.executable=executable
+    def run(self,*args,serial=None,timeout=12):
+        cmd=[self.executable]+(['-s',serial] if serial else [])+list(args)
+        env=os.environ.copy(); env.pop('ADB_SERVER_SOCKET',None); env.pop('ANDROID_ADB_SERVER_ADDRESS',None); env.pop('ANDROID_ADB_SERVER_PORT',None)
+        env['ADB_MDNS_AUTO_CONNECT']=''
+        try:
+            result=subprocess.run(cmd,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,errors='replace',timeout=timeout,env=env)
+        except FileNotFoundError as e: raise MigrationError('ADB is not installed or not on PATH. Install Android platform-tools.') from e
+        except subprocess.TimeoutExpired as e: raise MigrationError('ADB did not respond. Check the USB cables and phone screens.') from e
+        if result.returncode: raise MigrationError((result.stderr or result.stdout or f'ADB returned {result.returncode}').strip())
+        return result.stdout.strip()
+    def shell(self,serial,*args,timeout=12): return self.run('shell','-T',shlex.join(args),serial=serial,timeout=timeout)
+    def raw(self,serial,script,timeout=12): return self.run('shell','-T',script,serial=serial,timeout=timeout)
+    def discover(self):
+        rows=parse_devices(self.run('devices','-l'))
+        out=[]
+        for d in rows:
+            if d.state!='device': out.append(d); continue
+            if d.transport!='USB':
+                out.append(Device(d.serial,'unsupported',d.model,transport=d.transport,detail='Use a physical USB connection. USB identity not confirmed.')); continue
+            try:
+                # Read-only probes, not an assertion that the screen is unlocked.
+                m=self.shell(d.serial,'getprop','ro.product.model') or d.model
+                manufacturer=self.shell(d.serial,'getprop','ro.product.manufacturer')
+                android=self.shell(d.serial,'getprop','ro.build.version.release')
+                boot=self.shell(d.serial,'getprop','sys.boot_completed')
+                if boot!='1': state,detail='booting','Wait for Android to finish booting.'
+                elif self.shell(d.serial,'am','get-current-user')!='0': state,detail='unsupported','Switch to the primary Android user (user 0).'
+                elif self.raw(d.serial,'if [ -d /sdcard ] && [ -r /sdcard ] && [ -x /sdcard ] && ls /sdcard >/dev/null 2>&1; then echo OK; else echo BLOCKED; fi')!='OK': state,detail='storage blocked','Unlock after boot and check shared storage.'
+                else: state,detail='ready','Android running; shared storage readable.'
+                out.append(Device(d.serial,state,m,manufacturer,android,d.transport,detail))
+            except MigrationError as e:
+                out.append(Device(d.serial,'probe failed',d.model,transport=d.transport,detail=str(e)))
+        return out
+    def require_pair(self,source,target):
+        if source==target: raise MigrationError('Source and destination must be different phones.')
+        rows=self.discover()
+        for serial in (source,target):
+            matches=[d for d in rows if d.serial==serial]
+            if len(matches)!=1 or not matches[0].ready: raise MigrationError(f'{serial}: not uniquely connected, authorised and ready.')
+        return tuple(next(d for d in rows if d.serial==s) for s in (source,target))
+    def require(self,serial):
+        rows=parse_devices(self.run('devices','-l'))
+        matches=[d for d in rows if d.serial==serial]
+        if len(matches)!=1 or matches[0].state!='device' or matches[0].transport!='USB': raise MigrationError(f'{serial}: USB connection lost or unauthorised.')
+    def folder_size(self,serial,folder):
+        if folder not in FOLDERS: raise MigrationError('Unknown folder')
+        p=shlex.quote('/sdcard/'+folder)
+        result=self.raw(serial,f'if [ -d {p} ]; then du -sk {p}; elif [ -e {p} ]; then echo INVALID; else echo ABSENT; fi',timeout=180)
+        if result=='ABSENT': return None
+        match=re.match(r'^(\d+)\s',result)
+        if not match: raise MigrationError(f'Cannot measure {folder}.')
+        return int(match[1])*1024
+    def free(self,serial):
+        data=self.shell(serial,'df','-k','/sdcard').splitlines()
+        try: return int(data[-1].split()[3])*1024
+        except (ValueError,IndexError): raise MigrationError('Cannot determine phone free space.')
+    def inventory(self,serial):
+        return sorted(x[8:] for x in self.shell(serial,'pm','list','packages','-3').splitlines() if x.startswith('package:'))
+
+@dataclass(frozen=True)
+class Plan:
+    source: Device
+    target: Device
+    folders: tuple
+    missing: tuple
+    size: int
+    largest: int
+    host_free: int
+    target_free: int
+    parent: Path
+    @property
+    def host_needed(self): return self.size+self.largest+16*1024**2
+    @property
+    def target_needed(self): return self.size+16*1024**2
+
+def prepare(adb,source,target,folders,parent):
+    if not folders or not set(folders)<=set(FOLDERS): raise MigrationError('Select at least one supported folder.')
+    parent=Path(parent).expanduser().resolve()
+    if not parent.is_dir(): raise MigrationError('Choose an existing local backup directory.')
+    a,b=adb.require_pair(source,target)
+    sizes={f:adb.folder_size(source,f) for f in dict.fromkeys(folders)}
+    present={f:n for f,n in sizes.items() if n is not None}
+    if not present: raise MigrationError('None of the selected folders exist on the source.')
+    plan=Plan(a,b,tuple(present),tuple(f for f in sizes if f not in present),sum(present.values()),max(present.values()),shutil.disk_usage(parent).free,adb.free(target),parent)
+    if plan.host_free<plan.host_needed: raise MigrationError('Insufficient computer storage for backup and verification.')
+    if plan.target_free<plan.target_needed: raise MigrationError('Insufficient destination phone storage.')
+    return plan
+
+def execute(adb,plan,report=lambda s:None,stop=lambda:False):
+    source,target=plan.source.serial,plan.target.serial
+    def checkpoint():
+        if stop(): raise MigrationError('Stopped between operations. Existing backup and any copied files are retained.')
+        adb.require(source); adb.require(target)
+    a,b=adb.require_pair(source,target)
+    if (a.manufacturer,a.model,b.manufacturer,b.model)!=(plan.source.manufacturer,plan.source.model,plan.target.manufacturer,plan.target.model): raise MigrationError('Device identity changed after preflight.')
+    if shutil.disk_usage(plan.parent).free<plan.host_needed or adb.free(target)<plan.target_needed: raise MigrationError('Free space changed; run preflight again.')
+    root=plan.parent/('Android-migration-'+uuid.uuid4().hex[:12]); root.mkdir(mode=0o700)
+    data=root/'files'; data.mkdir(mode=0o700)
+    report(f'Backup: {root}')
+    remote=None
+    try:
+        checkpoint()
+        save_json(root/'inventory.json',{'source':source,'model':a.model,'packages':adb.inventory(source)})
+        for i,f in enumerate(plan.folders,1):
+            checkpoint(); report(f'Backup {i}/{len(plan.folders)}: {f}')
+            adb.run('pull','-a','/sdcard/'+f,str(data/f),serial=source,timeout=None)
+            if not (data/f).is_dir(): raise MigrationError(f'Backup folder {f} missing after pull.')
+        report('Hashing local backup…')
+        hashes=tree_hash(data)
+        save_json(root/'manifest.json',{'format':1,'source':source,'folders':list(plan.folders),'absent':list(plan.missing),'files':hashes})
+        actual=sum(x['bytes'] for x in hashes.values())
+        largest=max((sum(x['bytes'] for k,x in hashes.items() if k.startswith(f+'/')) for f in plan.folders),default=0)
+        checkpoint()
+        if not hashes: raise MigrationError('Selected folders contain no files; backup retained.')
+        if adb.free(target)<actual+16*1024**2 or shutil.disk_usage(root).free<largest+16*1024**2: raise MigrationError('Insufficient free space after actual backup; no phone files written.')
+        remote='/sdcard/Download/Migration-'+uuid.uuid4().hex[:12]
+        adb.shell(target,'mkdir','-p','/sdcard/Download')
+        adb.shell(target,'mkdir',remote)
+        for i,f in enumerate(plan.folders,1):
+            checkpoint(); report(f'Copy {i}/{len(plan.folders)}: {f}')
+            adb.run('push',str(data/f),remote+'/',serial=target,timeout=None)
+            checkpoint(); report(f'Verify {i}/{len(plan.folders)}: {f} (read back + SHA-256)')
+            with tempfile.TemporaryDirectory(prefix='verify-',dir=root) as tmp:
+                local=Path(tmp)/f
+                adb.run('pull',remote+'/'+f,str(local),serial=target,timeout=None)
+                expected={k[len(f)+1:]:v for k,v in hashes.items() if k.startswith(f+'/')}
+                if tree_hash(local)!=expected: raise MigrationError(f'Verification failed for {f}.')
+        result={'status':'verified','backup':str(root),'destination':remote,'files':len(hashes),'bytes':actual,'missing':list(plan.missing)}
+        save_json(root/'result.json',result); report(f'Verified {len(hashes)} files. Destination: {remote}')
+        return result
+    except Exception as e:
+        save_json(root/'result.json',{'status':'incomplete','error':str(e),'destination':remote})
+        raise MigrationError(f'{e}\nBackup retained: {root}\nDestination: {remote or "No destination folder created"}') from e
+
+def default_pair(devices):
+    ready=[d for d in devices if d.ready]
+    samsung=[d for d in ready if 'samsung' in d.manufacturer.lower()]
+    fairphone=[d for d in ready if 'fairphone' in (d.manufacturer+' '+d.model).lower()]
+    return (samsung[0].serial,fairphone[0].serial) if len(samsung)==len(fairphone)==1 else ('','')

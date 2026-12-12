@@ -1,41 +1,62 @@
-# Android migration proof of concept (unnamed)
+# Android migration — desktop prototype v0.2
 
-GPL-3.0-or-later. Python 3.11+ and Android SDK Platform-Tools (`adb`). No root, no cloud, no account, no third-party Python packages. This is a CLI proof of concept, not a complete migration product. It has not been tested on real Android hardware. The included tests use a simulated ADB filesystem and mocked subprocess calls; the build environment has no ADB executable or attached phones.
+An unnamed, independent GPL-3.0-or-later project. This is a real Linux desktop program, not a mock-up. It is **not hardware-tested** and is not a complete phone-cloning product. It uses Python's standard library and Tk, plus Android platform-tools ADB. No microSD card, root, bootloader change, Google account, cloud service or companion app is required for the shared-file feature.
 
-## What it implements
+## Run
 
-* Lists ADB devices and checks authorisation, targets commands by serial.
-* Inventories device model, Android version, manufacturer and third-party package IDs.
-* Copies selected ordinary shared-storage folders to a new local directory using `adb pull`.
-* Creates a JSON manifest with file sizes and SHA-256 checksums; flags absent folders.
-* Checks backup integrity before restore; refuses to restore to the recorded source serial.
-* Restores into a new, randomly named directory under the destination's Download folder, not the original live media directories. Existing data is not intentionally overwritten. Reads files back and verifies their bytes against the local manifest. This does not prove source-to-host integrity independently of ADB, nor verify empty directories.
+Install Python 3.11+ with Tk support and current Android SDK Platform-Tools (ADB). The exact package names depend on your Linux distribution. `python3 -m tkinter` checks Tk; `adb version` checks ADB. Download platform-tools from https://developer.android.com/tools/releases/platform-tools if needed. Linux USB permissions may require distro-specific udev rules. Do not run the application as root. Extract this archive and run:
 
-## Try a small transfer first
-
-Enable USB debugging on the two devices and authorise your trusted Linux computer. Use only your own devices. Install platform-tools from your distro or the official Android download. Unlock screens during transfers. Do not factory reset either phone.
-
-```
-python3 migrate.py devices
-python3 migrate.py inventory SOURCE_SERIAL
-python3 migrate.py backup SOURCE_SERIAL ./migration-test --folders Music
-python3 migrate.py restore DESTINATION_SERIAL ./migration-test
+```sh
+python3 desktop.py
 ```
 
-Replace serial placeholders with actual IDs. The backup path must not already exist. Omit `--folders Music` to copy all supported ordinary shared folders. Ensure enough computer storage for the backup AND temporary read-back copy, and enough phone storage for the restore. Disconnecting devices or running out of space can leave a partial copy; the program stops with an error and does not delete it. Do not change source files while copying. Files are plaintext on the computer (and temporarily during verification): use a trusted encrypted disk if appropriate. Disable USB debugging when finished. After verifying the files, you can move them to the intended folders with the phone's file manager; the program deliberately does not do this automatically.
+The graphical application automatically refreshes the device list. You do not enter serials or issue ADB commands. If a unique ready Samsung and Fairphone are detected, they are preselected as source and destination; inspect them before accepting. For other pairs, choose both devices from the menus. A physical USB connection is required and the program errs on the side of refusal if ADB's USB metadata and Linux sysfs cannot establish USB identity. Devices in recovery, offline, unauthorised or with inaccessible shared storage are not selectable.
 
-## Not implemented
+## Required phone states
 
-GUI, APK extraction/installation, contacts/SMS/MMS/call logs/calendar, WhatsApp, private app data, encryption, progress percentage, resume and collision-aware merge. `inventory` does not extract apps. For messages/contacts/call logs, the separate open-source SMS Import / Export application is a currently available option; no code from it has been incorporated. No claim of compatibility with the S24 or iodéOS 7.11 has been established by a hardware test.
+1. Both phones must have finished their setup wizards and be booted normally, not in fastboot/recovery/download mode. Use the primary Android user, not a work profile or Secure Folder. Unlock both screens after boot.
+2. **Samsung S24:** Settings → About phone → Software information → tap Build number seven times. Then Settings → Developer options → USB debugging. If the setting is unavailable, Samsung Auto Blocker may be blocking USB commands: temporarily disable it under Security and privacy. Menu names may vary by firmware.
+3. **Fairphone / iodéOS:** Settings → About phone → tap Build number seven times. Then Settings → System → Developer options → USB debugging. Search Settings if the labels differ. Bootloader lock status is not a requirement for this transfer; the program never attempts to change it.
+4. Connect both phones to separate computer USB ports using data-capable cables. Approve the RSA authorisation prompt on each phone, only for your own trusted computer. Keep the phones connected. If a device does not appear, check the data cable, USB port, debugging setting, Auto Blocker and Linux USB permissions. ADB alone cannot tell unplugged from debugging disabled. If unauthorised, unlock and approve the prompt. If offline, reconnect.
+5. After migration, disable USB debugging on both phones, and restore Auto Blocker if you disabled it. Keep the S24 intact until you've verified every important item separately.
 
-## Evidence (official interfaces and upstream project)
+## Transfer workflow
 
-- https://developer.android.com/tools/adb — serial selection, device listing, pull/push and package manager.
-- https://android.googlesource.com/platform/packages/modules/adb/+/HEAD/docs/user/adb.1.md — ADB command syntax.
-- https://developer.android.com/reference/android/provider/Telephony — default SMS app restriction on writing provider.
-- https://github.com/tmo1/sms-ie — separate working open-source implementation for messages, call logs and contacts.
-- https://developer.android.com/about/versions/12/behavior-changes-12#adb-backup-restrictions — modern app-private backup restrictions.
+Select desired shared folders and an existing **local** backup directory (prefer a private/encrypted filesystem; the backup itself is not encrypted). Click **Check readiness & space**. Estimates use Android `du -sk` and `df -k`; host capacity includes a second read-back of the largest selected folder, plus a small margin. Actual byte totals are checked again before destination writes. Estimates do not guarantee sufficient capacity; copying can fail if free space changes or accounting differs.
+
+Click **Begin verified transfer**, read the direction confirmation, then approve. Each device command is explicitly addressed to its detected serial. The software copies selected directories into a new private host backup directory, creates SHA-256 hashes and a third-party application inventory, then copies each directory to a unique `Download/Migration-…` folder on the Fairphone. It pulls each destination directory back and compares all file lengths and SHA-256 values to the local backup. This verifies the destination against the backup, **not** against a frozen snapshot or independently hashed original source. Avoid modifying source files during migration. Empty folders are not counted as verified files. Existing destination media are not merged or overwritten; use your file manager to move the verified folders to their usual locations as desired. A media library may need rescanning afterwards.
+
+No source deletion, no device wipe, no root, no bootloader commands, no APK installation, no network pairing. The GUI never requests Google credentials. It uses an existing local ADB server if present; the app itself initiates no network connections to external services. The local backup persists after completion or failure. `manifest.json`, `inventory.json` and `result.json` document the copy. Logs may contain sensitive file paths. The backup root is mode 0700 on a filesystem supporting Unix permissions. Do not choose a cloud-synchronised directory.
+
+Stop is cooperative: it waits until the current ADB operation finishes. The progress indicator is indeterminate, and the log shows the current folder and phase. There is no live byte percentage, resumable transfer or hard cancellation. If a cable is disconnected, partial output may remain; do not consider it verified unless the result says so. If ADB hangs indefinitely during a file operation, the GUI cannot guarantee that Stop will interrupt it. Reconnection requires a new preflight/transfer; existing backups are retained. Do not remove the source data on the basis of this program alone.
+
+## Scope and remaining work
+
+- **Implemented:** automatic serial discovery, authorisation/connection states, Android boot and primary-user probes, shared storage access checks, device selection, unique direction confirmation, storage estimates, local shared-file backup, application package-name inventory, staged destination copy, read-back checksums, operation log, cooperative stop.
+- **Not implemented:** automatic placement into normal media folders with conflict resolution, live byte progress, restart/resume, app installation (including split APKs), contacts, calendars, SMS, MMS, call history, app-specific settings migration, WhatsApp, banking, 2FA or private application data. The Android SMS Import / Export project is a possible independent companion, not integrated into this build. Its code is not bundled here.
+- Android's app sandbox prevents a universal private app-data migration on stock modern Android. No claim of a complete clone is made.
+- The legacy `migrate.py` is retained from v0.1 for its shared hash functions and regression tests; the supported v0.2 entry point is `desktop.py`.
 
 ## Tests
 
-`python3 -m unittest -v` runs five simulated tests. See test-results.txt for the run included in this archive.
+```sh
+python3 -m unittest -v
+# For an X11 display (or via xvfb-run -a):
+python3 gui_smoke.py
+```
+
+See `test-results.txt` for the executed results. Unit tests simulate phones with local directories; GUI smoke test runs the real Tk interface using the same simulated devices. No real ADB binary or physical phones were available in the development environment. No real device permissions, cable behaviour, Android vendor policy, or file sync semantics have been validated. First real test should use one small, replaceable folder (e.g. Music with a few tracks), not a full migration.
+
+## Technical references
+
+- Android ADB documentation: https://developer.android.com/tools/adb
+- AOSP upstream ADB manual (devices -l, -s, pull/push, install-multiple): https://android.googlesource.com/platform/packages/modules/adb/+/HEAD/docs/user/adb.1.md
+- Android developer options: https://developer.android.com/studio/debug/dev-options
+- Android USB device setup: https://developer.android.com/studio/run/device
+- Samsung developer setup: https://developer.samsung.com/mobile/galaxy-sdk-getting-started.html
+- Samsung Auto Blocker: https://www.samsung.com/us/support/answer/ANS10003636/
+- Android backup restrictions: https://developer.android.com/about/versions/12/behavior-changes-12#adb-backup-restrictions
+- Existing SMS/MMS/contact/call-log implementation: https://github.com/tmo1/sms-ie
+- Python Tk threading: https://docs.python.org/3/library/tkinter.html
+
+License: GPL-3.0-or-later; see COPYING.
