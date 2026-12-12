@@ -1,5 +1,5 @@
 pkgname=transltr
-pkgver=0.11.0
+pkgver=0.12.0
 pkgrel=1
 pkgdesc='Local Android USB migration with an encrypted backup workspace'
 arch=('any')

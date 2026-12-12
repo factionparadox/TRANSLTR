@@ -9,6 +9,10 @@ from unittest.mock import patch
 from desktop import App
 from test_source_backup import SourceFake
 
+# This test is about the chunked, byte-resumable path used for big videos.
+patch("source_backup.BATCH_FILE", 0).start()
+patch("resume.BATCH_FILE", 0).start()
+
 
 def wait(root, condition):
     end = time.monotonic() + 15

@@ -10,7 +10,7 @@ Independent GPL-3.0-or-later local Linux application. Development build; not har
 
 ## Version and history
 
-Current version: **0.11.0**. The Git history reconstructs ten development snapshots from the original archives; those tags are not original historical commits or release certifications. Earlier backup directory names, journals, format identifiers and vault behaviour are intentionally unchanged. The new package conflicts with the former `android-migration` package; remove the old package before installing if your package manager asks. Keep your backup vault separately.
+Current version: **0.12.0**. The Git history reconstructs ten development snapshots from the original archives; those tags are not original historical commits or release certifications. Earlier backup directory names, journals, format identifiers and vault behaviour are intentionally unchanged. The new package conflicts with the former `android-migration` package; remove the old package before installing if your package manager asks. Keep your backup vault separately.
 
 See [CHANGELOG.md](CHANGELOG.md) for snapshot history and [CONTRIBUTING.md](CONTRIBUTING.md) for development and publication.
 
@@ -20,9 +20,18 @@ See [CHANGELOG.md](CHANGELOG.md) for snapshot history and [CONTRIBUTING.md](CONT
 * Optional: Android build-tools `aapt2` (or `aapt`) on PATH, or in an existing Android SDK under `ANDROID_SDK_ROOT`, `ANDROID_HOME` or `~/Android/Sdk`. It is used only to read APK labels and icon paths. Optional Pillow (`python3 -c 'import PIL'`) enables raster icon resizing. No Gradle, compilation or SDK platform is needed for migration. If unavailable, the package ID and generic icon are shown.
 * Two data-capable USB cables and enough private local computer storage for a full backup. The GUI uses a managed gocryptfs encrypted workspace by default. Never choose a cloud-sync directory.
 
-Extract the archive, open its directory and run `python3 desktop.py`, or use the packaged `transltr` launcher. Install gocryptfs and FUSE first. The main window automatically discovers serials, identifies a unique ready Samsung and Fairphone, and asks you to confirm the source/destination direction. Other devices can be selected manually. No terminal commands or serial typing are needed for normal GUI transfers after launch.
+Run `transltr` (or `python3 desktop.py` from the source folder). Install gocryptfs and FUSE first.
 
-## Encrypted backups (v0.10)
+## Using it
+
+1. The first time, TRANSLTR offers to create an encrypted vault in `~/TRANSLTR-vault` and asks for a passphrase. After that it remembers where the vault is and only asks for the passphrase. Only the vault's location is stored, never the passphrase.
+2. Plug in both phones (see Phone preparation). TRANSLTR finds them and picks the Samsung as **From** and the Fairphone as **To**; the ⇄ button swaps them.
+3. Tick what to move and press **Transfer**. It checks both phones and the free space, asks you to confirm once, then works in two steps: copying from the S24 into the vault, then copying to the Fairphone and checking every file.
+4. If a cable comes out, plug it back in: it carries on by itself. If it stops for any other reason, press **Transfer** again and it offers to continue where it stopped.
+
+Apps, contacts, messages and the Leaving Google checklist are on the buttons along the bottom. **Advanced** has the folder-copy modes, the backup location for unencrypted mode, and manual recovery tools.
+
+## Encrypted backups
 
 The main GUI opens in encrypted mode. Choose **Yes** to initialise a private, empty ciphertext directory (mode 0700, owned by your user), or **No** to unlock an existing vault. Enter a strong passphrase; creation requires confirmation. Do not run the GUI as root. Keep the ciphertext directory and its `gocryptfs.conf` together and keep your passphrase safe. A lost passphrase may mean permanent loss of the backup. Back up the whole ciphertext directory when the vault is locked.
 
@@ -32,7 +41,7 @@ This protects stored backups while locked, not against a compromised or privileg
 
 ## Linux packages
 
-* Debian/Ubuntu: `sudo apt install ./transltr_0.11.0-1_all.deb` from the package directory. Tested package construction and extraction on Debian, not a clean dependency installation.
+* Debian/Ubuntu: `sudo apt install ./transltr_0.12.0-1_all.deb` from the package directory. Tested package construction and extraction on Debian, not a clean dependency installation.
 * Arch: extract the separate Arch build bundle, enter its directory and run `makepkg -si` as a normal user. The recipe declares dependencies and verifies the bundled source checksum. `makepkg` is unavailable in the development environment; this recipe has not been built by Arch's toolchain here.
 * Other Linux: extract source and run `python3 desktop.py` after installing Python 3.11+, Tk, ADB, gocryptfs and FUSE. `sh packaging/install-tree.sh STAGING_ROOT` stages the application, launcher, desktop entry, icon and docs for your own packaging. Do not run it against the live filesystem root.
 
@@ -60,7 +69,7 @@ You do not need a spare phone. TRANSLTR never writes to, moves or deletes anythi
 
 ## Media migration
 
-Select shared directories and an existing private backup location. Click **Check readiness & space**, then **Begin verified transfer** and confirm direction. Default **Resumable standard folders** mode creates a source snapshot inventory of paths, sizes, dates and SHA-256 hashes (hashed on the phone, many files per command), copies files to the computer (small files several at a time, large ones in 4 MiB chunks), checks the local backup, and restores into `Music/Migration-<id>`, `DCIM/Migration-<id>`, etc. Each restored file keeps its original date, so galleries sort old photos and screenshots correctly; if a phone refuses the date, the file is still copied and verified. Gallery thumbnail caches (`.thumbnails`) and Android's recycle bin (`.trashed-*`) are not copied. Photos taken or files downloaded on the S24 after indexing are listed in the log and left for a later run; they do not stop the backup. Existing destination files are not merged, deduplicated or overwritten. Both directions preserve verified partial files and rehash partial prefixes before continuing. Avoid modifying either device's migration files during the operation. No atomic source snapshot is possible. Source files are never deleted. The other two legacy layouts perform folder-level backup/copy/readback and do not support automatic reconnection. Android media scanning and application indexing are not guaranteed.
+Select shared directories and an existing private backup location. Click **Check readiness & space**, then **Begin verified transfer** and confirm direction. The default mode creates a source snapshot inventory of paths, sizes, dates and SHA-256 hashes (hashed on the phone, many files per command), copies files to the computer (files up to 64 MiB in batches with adb's own file protocol, bigger ones in resumable 4 MiB chunks), checks the local backup, and restores into `Music/Migration-<id>`, `DCIM/Migration-<id>`, etc. Each restored file keeps its original date, so galleries sort old photos and screenshots correctly; if a phone refuses the date, the file is still copied and verified. Gallery thumbnail caches (`.thumbnails`) and Android's recycle bin (`.trashed-*`) are not copied. Photos taken or files downloaded on the S24 after indexing are listed in the log and left for a later run; they do not stop the backup. Existing destination files are not merged, deduplicated or overwritten. Both directions preserve verified partial files and rehash partial prefixes before continuing. Avoid modifying either device's migration files during the operation. No atomic source snapshot is possible. Source files are never deleted. The other two legacy layouts perform folder-level backup/copy/readback and do not support automatic reconnection. Android media scanning and application indexing are not guaranteed.
 
 **Automatic USB recovery (new in v0.9)** is enabled by default for resumable media workflows. After a recognised transport interruption with an established journal, the worker polls device discovery, checks the original serial, manufacturer, model and USB transport, and resumes the original journal if that same device is ready. It waits up to roughly two minutes per attempt (individual ADB probes can extend this), up to three retries per phase. Cancel stops the wait cooperatively; retry count is bounded. Corruption, changed files, conflicts and other non-transport failures stop instead of retrying. The app does not silently select a different destination; idle selections are remembered when a device disappears. The initial source and destination phases also check the original device identity and wait for it to return before allocating a new journal. Automatic retry is not applied to errors during initial folder allocation after that check, to APK installs, export copying or provider imports. After a failed automatic recovery, manually select the existing backup or journal. Restarting the process does not automatically restart a transfer. ADB commands can block until their timeout or completion.
 

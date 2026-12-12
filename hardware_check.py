@@ -19,7 +19,7 @@ import shlex
 import sys
 import tempfile
 import uuid
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from chunks import (
     CHUNK,
@@ -32,7 +32,7 @@ from chunks import (
     q,
 )
 from engine import USBADB, MigrationError, default_pair
-from source_backup import index, list_files, read_many, read_range
+from source_backup import index, list_files, pull_many, read_range
 
 NAME = "transltr-hardware-fixture.bin"
 # Every byte value, NUL and CR/LF; more than two chunks and a non-aligned tail.
@@ -117,10 +117,15 @@ def exercise_source(adb, source):
             raise MigrationError("Ranged reads from the source did not match its hash.")
         print(f"PASS: ranged reads of a {info['bytes'] / 1024**2:.1f} MiB source file.")
     if small:
-        got = read_many(adb, source, small, records)
-        if any(hashlib.sha256(got[n]).hexdigest() != records[n]["sha256"] for n in small):
-            raise MigrationError("Batched reads from the source did not match their hashes.")
-        print(f"PASS: one batched read of {len(small)} small source files.")
+        with tempfile.TemporaryDirectory(prefix="transltr-hardware-") as tmp:
+            pull_many(adb, source, small, records, Path(tmp))
+            for n in small:
+                if (
+                    hashlib.sha256((Path(tmp) / PurePosixPath(n).name).read_bytes()).hexdigest()
+                    != records[n]["sha256"]
+                ):
+                    raise MigrationError("A batched pull from the source did not match the phone's own hash.")
+        print(f"PASS: one batched pull of {len(small)} small source files.")
     print(f"PASS: indexed {len(records)} source files (sizes, dates and SHA-256 on the phone).")
 
 

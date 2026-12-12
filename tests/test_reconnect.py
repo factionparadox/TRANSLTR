@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-import tempfile, unittest
+import tempfile
+import unittest
+from unittest.mock import patch
 from dataclasses import replace
 from pathlib import Path
 from engine import MigrationError
@@ -22,6 +24,11 @@ class Clock:
 
 class ReconnectTests(unittest.TestCase):
     def setUp(self):
+        # The automatic-recovery tests below follow the chunked path used for big videos.
+        for module in ("source_backup", "resume"):
+            chunked = patch(module + ".BATCH_FILE", 0)
+            chunked.start()
+            self.addCleanup(chunked.stop)
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
         self.root = Path(t.name)

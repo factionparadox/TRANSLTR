@@ -10,6 +10,10 @@ from desktop import App
 from source_backup import CHUNK
 from test_source_backup import SourceFake
 
+# This test is about the chunked, byte-resumable path used for big videos.
+patch("source_backup.BATCH_FILE", 0).start()
+patch("resume.BATCH_FILE", 0).start()
+
 
 def wait(root, condition):
     end = time.monotonic() + 15
@@ -35,7 +39,7 @@ with tempfile.TemporaryDirectory() as t:
     wait(root, lambda: app.plan is not None and not app.busy)
     with patch("desktop.messagebox.askyesno", return_value=True):
         app.start()
-    wait(root, lambda: not app.busy and "stopped or failed" in app.summary.get())
+    wait(root, lambda: not app.busy and "Stopped." in app.summary.get())
     backup = next(Path(t).glob("Android-migration-*"))
     assert not (backup / "manifest.json").exists()
     assert not fake.writes

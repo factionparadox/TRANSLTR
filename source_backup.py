@@ -15,13 +15,12 @@ import time
 import uuid
 from pathlib import Path, PurePosixPath
 
-from chunks import CHUNK, MARGIN, HASH, prefix_hash, remote_prefix_hash
+from chunks import BATCH_FILE, CHUNK, HASH, MARGIN, batches, prefix_hash, remote_prefix_hash, transfer_timeout
 from engine import FOLDERS, MigrationError
 from migrate import save_json, tree_hash
 from resume import safe_relative
 
 INDEX_BATCH = 64  # files hashed per phone command while indexing
-READ_BATCH = 64  # small files read per phone command
 
 
 def skipped(name):
@@ -115,19 +114,23 @@ def read_range(adb, serial, path, offset, length):
     return data
 
 
-def read_many(adb, serial, names, records):
-    """Read several whole small files with one command; returns their bytes."""
-    quoted = [shlex.quote("/sdcard/" + n) for n in names]
-    checks = "; ".join(f"[ ! -L {f} ] && [ -f {f} ] || exit 81" for f in quoted)
-    data = adb.binary_output(serial, f"{checks}; cat {' '.join(quoted)}", timeout=180)
-    if len(data) != sum(records[n]["bytes"] for n in names):
-        raise MigrationError("Source file changed since initial snapshot (size differs).")
-    out, at = {}, 0
-    for n in names:
-        size = records[n]["bytes"]
-        out[n] = data[at : at + size]
-        at += size
-    return out
+def pull_many(adb, serial, names, records, stage):
+    """Copy several whole files into an empty local folder with one adb pull."""
+    remote = ["/sdcard/" + n for n in names]
+    size = sum(records[n]["bytes"] for n in names)
+    adb.run("pull", "-a", *remote, str(stage), serial=serial, timeout=transfer_timeout(size))
+
+
+def clear_stages(parts):
+    """Remove our own unfinished pull folders from an interrupted run."""
+    for stage in parts.glob("pull-*"):
+        if stage.is_symlink() or not stage.is_dir():
+            raise MigrationError("Unsafe local staging object: " + stage.name)
+        for f in stage.iterdir():
+            if f.is_symlink() or not f.is_file():
+                raise MigrationError("Unsafe local staging object: " + str(f))
+            f.unlink()
+        stage.rmdir()
 
 
 def safe_host(root, name):
@@ -327,42 +330,37 @@ def _copy(adb, source, root, folders, missing, records, state, journal, check, r
             raise MigrationError("Unsafe local partial file.")
         return temp
 
-    # Small files with no partial copy are read several at a time.
-    small = [n for n in todo if records[n]["bytes"] <= CHUNK and not temp_for(n).exists()]
+    # Files up to BATCH_FILE with no partial copy are pulled several at a time
+    # with adb's file protocol; bigger ones are read in resumable chunks.
+    small = [n for n in todo if records[n]["bytes"] <= BATCH_FILE and not temp_for(n).exists()]
     large = [n for n in todo if n not in set(small)]
-    batch = []
+    clear_stages(parts)
 
-    def flush():
+    def flush(batch):
         nonlocal done, sent
-        if not batch:
-            return
         check()
         report(f"Backing up {batch[0]}" + (f" and {len(batch) - 1} more" if len(batch) > 1 else ""))
-        contents = read_many(adb, source, batch, records)
+        stage = parts / ("pull-" + uuid.uuid4().hex[:12])
+        stage.mkdir(mode=0o700)
+        pull_many(adb, source, batch, records, stage)
         for name in batch:
             info = records[name]
-            body = contents[name]
-            if hashlib.sha256(body).hexdigest() != info["sha256"]:
+            got = stage / PurePosixPath(name).name
+            if (
+                got.is_symlink()
+                or not got.is_file()
+                or got.stat().st_size != info["bytes"]
+                or prefix_hash(got, info["bytes"]) != info["sha256"]
+            ):
                 raise MigrationError("Source file changed since initial snapshot: " + name)
-            temp = temp_for(name)
-            with temp.open("xb") as f:
-                f.write(body)
-                f.flush()
-                os.fsync(f.fileno())
-            publish(temp, safe_host(data, name), info)
+            publish(got, safe_host(data, name), info)
             done += info["bytes"]
             sent += info["bytes"]
+        stage.rmdir()
         update(batch[-1], 0, 0)
-        batch.clear()
 
-    size_in_batch = 0
-    for name in small:
-        if batch and (len(batch) >= READ_BATCH or size_in_batch + records[name]["bytes"] > CHUNK):
-            flush()
-            size_in_batch = 0
-        batch.append(name)
-        size_in_batch += records[name]["bytes"]
-    flush()
+    for batch in batches(small, records):
+        flush(batch)
 
     for name in large:
         info = records[name]

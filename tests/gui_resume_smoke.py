@@ -52,6 +52,6 @@ with tempfile.TemporaryDirectory() as t:
     ):
         app.resume.invoke()
     wait(root, lambda: not app.busy and "2 reused" in app.summary.get())
-    assert fake.pushes == 2
+    assert fake.pushes == 1  # both small files went in one batched push
     root.destroy()
     print("GUI resume smoke test passed: new restore and reuse of verified files (simulated hardware).")

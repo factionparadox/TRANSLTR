@@ -95,3 +95,42 @@ class RealVault(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+try:
+    import desktop
+except ImportError:  # no Tk on this Python
+    desktop = None
+
+
+@unittest.skipUnless(usable and desktop, "needs gocryptfs, FUSE and Tk")
+class StartUp(unittest.TestCase):
+    """First run creates the vault and remembers where; later runs only ask for the passphrase."""
+
+    def test_create_then_unlock(self):
+        with tempfile.TemporaryDirectory() as t:
+            home = Path(t)
+            env = {"XDG_CONFIG_HOME": str(home / ".config")}
+            with patch.dict(os.environ, env), patch("desktop.Path.home", return_value=home), patch(
+                "vault.os.geteuid", return_value=1000
+            ), patch("desktop.messagebox.askyesnocancel", return_value=True), patch(
+                "desktop.messagebox.askyesno", return_value=True
+            ), patch(
+                "desktop.simpledialog.askstring", return_value=PASS
+            ) as ask:
+                v = desktop.open_vault(None)
+                self.assertEqual(v.cipher, (home / "TRANSLTR-vault").resolve())
+                self.assertEqual(ask.call_count, 2)  # passphrase and confirmation
+                v.close()
+            with patch.dict(os.environ, env), patch("vault.os.geteuid", return_value=1000), patch(
+                "desktop.messagebox.askyesnocancel"
+            ) as choose, patch(
+                "desktop.simpledialog.askstring", side_effect=["wrong passphrase", PASS]
+            ) as ask, patch(
+                "desktop.messagebox.showerror"
+            ) as error:
+                v = desktop.open_vault(None)
+                choose.assert_not_called()  # remembered: no create/open question
+                self.assertEqual(ask.call_count, 2)  # a wrong passphrase can be retried
+                error.assert_called_once()
+                v.close()

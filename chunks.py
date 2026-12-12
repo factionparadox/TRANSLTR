@@ -9,10 +9,14 @@ Exit codes are mapped to messages by `explain`.
 import hashlib
 import re
 import shlex
+from pathlib import PurePosixPath
 
 from engine import MigrationError
 
 CHUNK = 4 * 1024 * 1024
+BATCH_FILE = 64 * 1024**2  # files up to this size are copied in batches, not chunks
+BATCH_COUNT = 64  # files per adb pull or push
+BATCH_BYTES = 256 * 1024**2  # bytes per adb pull or push
 MARGIN = 16 * 1024**2
 HASH = re.compile(r"[0-9a-f]{64}")
 
@@ -32,6 +36,26 @@ EXIT = {
 def explain(error):
     """Turn a phone script's exit status into a readable message."""
     return EXIT.get(getattr(error, "code", None), str(error).split("\n", 1)[0])
+
+
+def batches(names, records, max_files=BATCH_COUNT, max_bytes=BATCH_BYTES):
+    """Group files for one adb pull/push: bounded count and size, unique base names."""
+    batch, size, seen = [], 0, set()
+    for n in names:
+        base = PurePosixPath(n).name
+        if batch and (len(batch) >= max_files or size + records[n]["bytes"] > max_bytes or base in seen):
+            yield batch
+            batch, size, seen = [], 0, set()
+        batch.append(n)
+        size += records[n]["bytes"]
+        seen.add(base)
+    if batch:
+        yield batch
+
+
+def transfer_timeout(size):
+    """Generous: two minutes plus 2 MiB/s, slower than any working USB link."""
+    return 120 + size // (2 * 1024 * 1024)
 
 
 def q(path):
@@ -91,18 +115,6 @@ def finalise_script(temp, final, size, sha256, mtime=None):
         f"mv -n -T {t} {f} || exit 88; "
         f'[ -f {f} ] && [ ! -e {t} ] && [ "$(stat -c %s {f})" = {size} ] || exit 89; '
         f"echo DONE"
-    )
-
-
-def put_small_script(temp, final, size, sha256, mtime=None):
-    """Create, check and publish a whole small file from stdin in one command."""
-    t, f = q(temp), q(final)
-    parent = q(final.rsplit("/", 1)[0])
-    return (
-        f"if [ -L {parent} ]; then exit 81; fi; mkdir -p {parent} || exit 82; "
-        f"if [ -e {f} ] || [ -L {f} ]; then exit 85; fi; "
-        f"if [ -e {t} ] || [ -L {t} ]; then exit 86; fi; "
-        f"(set -C; cat > {t}) || exit 83; " + finalise_script(temp, final, size, sha256, mtime)
     )
 
 

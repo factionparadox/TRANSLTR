@@ -1,7 +1,7 @@
 == tests/gui_chunked_smoke.py
 GUI default chunked smoke test passed: backup, multi-chunk transfer, verified destination (simulated phones).
 == tests/gui_endtoend_smoke.py
-GUI end-to-end smoke passed: real ADB wrapper and phone shell, cable pulled mid-transfer, contents and dates verified.
+GUI end-to-end smoke passed: one-button transfer, cable pulled and recovered, stopped transfer continued, contents and dates verified.
 == tests/gui_extensions_smoke.py
 GUI extension smoke test passed: app list, explicit selection, installation, backup recovery, progress (simulated hardware).
 == tests/gui_messages_smoke.py

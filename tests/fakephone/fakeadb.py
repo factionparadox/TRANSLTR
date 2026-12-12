@@ -112,37 +112,47 @@ def shell(serial, script):
     sys.exit(result.returncode)
 
 
+def _copy_many(sources, dst, dst_name, mode, copy):
+    """Copy like adb: several sources need an existing directory. Midway faults copy half."""
+    if len(sources) > 1 and not dst.is_dir():
+        fail(f"adb: error: target '{dst_name}' is not a directory")
+    count = len(sources) if mode is None else len(sources) // 2
+    for src in sources[:count]:
+        target = dst / src.name if dst.is_dir() else dst
+        if src.is_dir():
+            shutil.copytree(src, target, dirs_exist_ok=True, copy_function=copy)
+        else:
+            copy(src, target)
+    if mode:
+        fail("adb: error: failed to copy: device disconnected")
+    print(f"{len(sources)} files transferred.")
+
+
 def pull(serial, args):
     root, mode = count_call(serial, ["pull"] + args)
-    if mode:
+    if mode == "before":
         fail("adb: error: failed to read: device disconnected")
     keep_times = "-a" in args
     args = [a for a in args if a != "-a"]
-    src, dst = remote(root, args[0]), Path(args[1])
-    if not src.exists():
-        fail(f"adb: error: failed to stat remote object '{args[0]}': No such file or directory")
-    if dst.is_dir():
-        dst = dst / src.name
-    if src.is_dir():
-        shutil.copytree(src, dst, copy_function=shutil.copy2 if keep_times else shutil.copyfile)
-    else:
-        (shutil.copy2 if keep_times else shutil.copyfile)(src, dst)
-    print(f"{args[0]}: 1 file pulled.")
+    sources = []
+    for a in args[:-1]:
+        src = remote(root, a)
+        if not src.exists():
+            fail(f"adb: error: failed to stat remote object '{a}': No such file or directory")
+        sources.append(src)
+    _copy_many(sources, Path(args[-1]), args[-1], mode, shutil.copy2 if keep_times else shutil.copyfile)
 
 
 def push(serial, args):
     root, mode = count_call(serial, ["push"] + args)
-    if mode:
+    if mode == "before":
         fail("adb: error: failed to copy: device disconnected")
-    src, dst_text = Path(args[0]), args[1]
+    sources = [Path(a) for a in args[:-1]]
+    dst_text = args[-1]
     dst = remote(root, dst_text.rstrip("/"))
-    if dst_text.endswith("/") or dst.is_dir():
-        dst = dst / src.name
-    if src.is_dir():
-        shutil.copytree(src, dst, dirs_exist_ok=True)
-    else:
-        shutil.copy2(src, dst)
-    print(f"{args[0]}: 1 file pushed.")
+    if dst_text.endswith("/") and not dst.is_dir():
+        fail(f"adb: error: remote directory '{dst_text}' does not exist")
+    _copy_many(sources, dst, dst_text, mode, shutil.copy2)
 
 
 def install(serial, args):

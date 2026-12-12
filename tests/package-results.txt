@@ -1,5 +1,5 @@
 Built 2026-12-12 with packaging/build-deb.sh
-dpkg-deb: building package 'transltr' in '/tmp/transltr_0.11.0-1_all.deb'.
+dpkg-deb: building package 'transltr' in '/tmp/transltr_0.12.0-1_all.deb'.
 ./
 ./usr/
 ./usr/bin/

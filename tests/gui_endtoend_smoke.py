@@ -50,24 +50,49 @@ with tempfile.TemporaryDirectory() as t:
     assert app.labels[app.source.get()] == "R5CX10ABCDE" and app.labels[app.target.get()] == "FP6A00000001"
     assert "Takeout" in CHECKLIST and str(app.checklist["state"]) == "normal"
     app.parent.set(str(vault))
-    assert app.layout.get() == "resume"
-    app.preflight()
-    wait(root, lambda: app.plan is not None and not app.busy)
+    assert app.layout.get() == "resume" and str(app.go["state"]) == "normal"
+    # One button: check, confirm and transfer. The cable is pulled part-way through.
     phones.set(
         "FP6A00000001", fail_at=phones.get("FP6A00000001")["calls"] + 20, fail_mode="midway", return_after=2
     )
-    with patch("desktop.messagebox.askyesno", return_value=True):
-        app.start()
-    wait(root, lambda: not app.busy)
+    with patch("desktop.messagebox.askyesno", return_value=True) as ask:
+        app.transfer()
+        wait(root, lambda: not app.busy and not app.auto_start)
     assert "Verified 41 files" in app.summary.get(), app.summary.get() + app.log.get("1.0", "end")
-    assert "Same phone ready" in app.log.get("1.0", "end")
+    assert "Same phone ready" in app.log.get("1.0", "end") and app.phase.get() == "Done"
+    assert ask.call_count == 1  # only the confirmation; nothing unfinished to offer
     dest = next(phones.sdcard("FP6A00000001").glob("DCIM/Migration-*/Camera"))
     for name, body in photos.items():
         p = dest / name
         assert hashlib.sha256(p.read_bytes()).digest() == hashlib.sha256(body).digest(), name
         assert int(p.stat().st_mtime) == 1_650_000_000, name
-    assert not list(dest.glob(".migration-*"))
+    assert not list(dest.parent.glob(".*"))
+
+    # A second transfer stops when the cable is pulled with automatic recovery off ...
+    for p in dest.parent.parent.glob("Migration-*"):
+        import shutil
+
+        shutil.rmtree(p)
+    wait(root, lambda: not app.scanning)
+    app.auto_reconnect.set(False)
+    phones.set(
+        "FP6A00000001", fail_at=phones.get("FP6A00000001")["calls"] + 22, fail_mode="midway", return_after=1
+    )
+    with patch("desktop.messagebox.askyesno", return_value=True):
+        app.transfer()
+        wait(root, lambda: not app.busy and not app.auto_start)
+    assert app.phase.get() == "Stopped", app.phase.get()
+    phones.set("FP6A00000001", connected=True, return_after=None)
+    app.scan()
+    wait(root, lambda: not app.scanning and len(app.labels) == 2)
+    # ... and pressing Transfer again offers to continue it.
+    with patch("desktop.messagebox.askyesno", return_value=True) as ask:
+        app.transfer()
+        wait(root, lambda: not app.busy)
+    assert "Unfinished transfer" in ask.call_args_list[0].args[0]
+    assert "reused" in app.summary.get() and "Verified 41 files" in app.summary.get(), app.summary.get()
+    assert len(list(vault.glob("Android-migration-*"))) == 2  # continued, not started again
     root.destroy()
     print(
-        "GUI end-to-end smoke passed: real ADB wrapper and phone shell, cable pulled mid-transfer, contents and dates verified."
+        "GUI end-to-end smoke passed: one-button transfer, cable pulled and recovered, stopped transfer continued, contents and dates verified."
     )

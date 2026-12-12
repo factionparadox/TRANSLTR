@@ -4,20 +4,23 @@
 import fcntl
 import hashlib
 import json
+import os
 import re
+import shutil
 import time
 import uuid
 from pathlib import Path, PurePosixPath
 
 from chunks import (
-    CHUNK,
+    BATCH_FILE,
+    HASH,
     MARGIN,
+    batches,
     explain,
     finalise_script,
-    put_small_script,
-    remote_hash,
     status_script,
     transfer_partial,
+    transfer_timeout,
     q,
 )
 from engine import FOLDERS, MigrationError
@@ -27,6 +30,8 @@ from migrate import save_json
 ID = re.compile(r"[0-9a-f]{12}\Z")
 SPACE_CHECK = 1024**3  # re-check destination free space after this many bytes
 JOURNAL_INTERVAL = 5.0  # seconds between journal saves
+STATUS_BATCH = 128  # destination files checked per phone command when resuming
+STAGE = ".transltr-stage"  # hidden folder that receives batched pushes
 
 
 def manifest_digest(root):
@@ -45,18 +50,6 @@ def safe_relative(name):
     ):
         raise MigrationError("Unsupported backup path: " + repr(name))
     return p
-
-
-def exists(adb, target, path):
-    p = q(path)
-    value = adb.raw(
-        target,
-        f"if [ -L {p} ]; then echo UNSAFE; elif [ -f {p} ]; then echo FILE; "
-        f"elif [ -e {p} ]; then echo OTHER; else echo ABSENT; fi",
-    )
-    if value not in ("FILE", "ABSENT"):
-        raise MigrationError("Unexpected destination object: " + path)
-    return value == "FILE"
 
 
 def resume_restore(
@@ -80,10 +73,23 @@ def resume_restore(
         return _resume_restore(adb, target, root, session, report, progress, stop, telemetry, on_created)
 
 
+def final_path(token, key):
+    p = PurePosixPath(key)
+    return "/sdcard/" + p.parts[0] + "/Migration-" + token + "/" + str(PurePosixPath(*p.parts[1:]))
+
+
+def temp_path(token, key):
+    # Deterministic hidden name tied to this session and relative path.
+    digest = hashlib.sha256((token + "\0" + key).encode()).hexdigest()
+    return final_path(token, key).rsplit("/", 1)[0] + "/.migration-" + digest + ".part"
+
+
 def _resume_restore(adb, target, root, session, report, progress, stop, telemetry, on_created):
     report("Checking the local backup before writing to the destination…")
     root, m = inspect_backup(root)
-    paths = {k: safe_relative(k) for k in m["files"]}
+    keys = list(m["files"])
+    for k in keys:
+        safe_relative(k)
     mtimes = m.get("mtimes") or {}
     signature = manifest_digest(root)
     rows = [d for d in adb.discover() if d.serial == target and d.ready]
@@ -134,11 +140,12 @@ def _resume_restore(adb, target, root, session, report, progress, stop, telemetr
     on_created(session)
     if not ID.fullmatch(token):
         raise MigrationError("Invalid resume identifier.")
+    stage = "/sdcard/" + m["folders"][0] + "/Migration-" + token + "/" + STAGE
 
     total = sum(v["bytes"] for v in m["files"].values())
-    done = newly = skipped = transmitted = 0
-    since_space = 0
-    start = last_save = time.monotonic()
+    counts = {"done": 0, "newly": 0, "skipped": 0, "sent": 0}
+    start = time.monotonic()
+    last = {"save": start, "space": 0}
     verified = []
 
     def check():
@@ -150,6 +157,42 @@ def _resume_restore(adb, target, root, session, report, progress, stop, telemetr
         if adb.free(target) < needed + MARGIN:
             raise MigrationError("Insufficient destination space for the remaining files.")
 
+    def tell(key, file_bytes, file_total):
+        rate = counts["sent"] / max(time.monotonic() - start, 0.001)
+        progress(counts["done"] + file_bytes, max(total, 1))
+        telemetry(
+            {
+                "file": key,
+                "file_bytes": file_bytes,
+                "file_total": file_total,
+                "bytes": counts["done"] + file_bytes,
+                "total": total,
+                "rate": rate,
+                "eta": (total - counts["done"] - file_bytes) / rate if rate else None,
+                "phase": "copying to the destination and checking each file",
+            }
+        )
+
+    def finished(done_keys, new):
+        for key in done_keys:
+            verified.append(key)
+            counts["done"] += m["files"][key]["bytes"]
+            last["space"] += m["files"][key]["bytes"]
+        counts["newly" if new else "skipped"] += len(done_keys)
+        tell(done_keys[-1], 0, 0)
+        if last["space"] >= SPACE_CHECK:
+            ensure_space(total - counts["done"])
+            last["space"] = 0
+        if time.monotonic() - last["save"] >= JOURNAL_INTERVAL:
+            save_json(session, state)
+            last["save"] = time.monotonic()
+            rate = counts["sent"] / max(time.monotonic() - start, 0.001)
+            eta = (total - counts["done"]) / rate if rate else 0
+            report(
+                f"{len(verified)}/{len(keys)} files copied and checked; {rate / 1024**2:.1f} MiB/s; "
+                f"about {eta / 60:.0f} min left."
+            )
+
     already = sum(m["files"][k]["bytes"] for k in set(state.get("verified") or []) if k in m["files"])
     try:
         progress(0, max(total, 1))
@@ -157,74 +200,48 @@ def _resume_restore(adb, target, root, session, report, progress, stop, telemetr
         state["status"] = "incomplete"
         save_json(session, state)
         ensure_space(total - already)
-        for key, p in paths.items():
+        status = {k: "NONE" for k in keys}
+        if resumed:
+            report("Checking what is already on the destination…")
+            status = _statuses(adb, target, token, keys, check)
+            finals = [k for k in keys if status[k] == "FINAL"]
+            for group in batches(finals, m["files"]):
+                check()
+                _verify_existing(adb, target, token, group, m["files"])
+                finished(group, new=False)
+        small = [k for k in keys if status[k] == "NONE" and m["files"][k]["bytes"] <= BATCH_FILE]
+        large = [k for k in keys if status[k] != "FINAL" and k not in set(small)]
+        if small:
+            adb.raw(target, f"mkdir -p {q(stage)}")
+        for group in batches(small, m["files"]):
+            check()
+            report("Copying " + group[0] + (f" and {len(group) - 1} more" if len(group) > 1 else ""))
+            _push_batch(adb, target, root, token, stage, group, m["files"], mtimes)
+            counts["sent"] += sum(m["files"][k]["bytes"] for k in group)
+            finished(group, new=True)
+        for key in large:
             check()
             info = m["files"][key]
-            mtime = mtimes.get(key)
-            local = root / "files" / key
-            final = "/sdcard/" + p.parts[0] + "/Migration-" + token + "/" + str(PurePosixPath(*p.parts[1:]))
-            # Deterministic hidden name tied to this session and relative path.
-            temp = (
-                final.rsplit("/", 1)[0]
-                + "/.migration-"
-                + hashlib.sha256((token + "\0" + key).encode()).hexdigest()
-                + ".part"
-            )
+            final, temp = final_path(token, key), temp_path(token, key)
+            offset = int(status[key].split()[1]) if status[key].startswith("PART") else 0
+            report("Copying " + key)
+            adb.raw(target, f"mkdir -p {q(final.rsplit('/', 1)[0])}")
 
-            def update(offset, delta):
-                nonlocal transmitted
-                transmitted += delta
-                rate = transmitted / max(time.monotonic() - start, 0.001)
-                progress(done + offset, max(total, 1))
-                telemetry(
-                    {
-                        "file": key,
-                        "file_bytes": offset,
-                        "file_total": info["bytes"],
-                        "bytes": done + offset,
-                        "total": total,
-                        "rate": rate,
-                        "eta": (total - done - offset) / rate if rate else None,
-                        "phase": "copying (not yet verified)",
-                    }
-                )
+            def update(offset, delta, key=key, info=info):
+                counts["sent"] += delta
+                tell(key, offset, info["bytes"])
 
-            state_now = "NONE"
-            if resumed:
-                state_now = _status(adb, target, final, temp)
-            if state_now == "FINAL":
-                if remote_hash(adb, target, final) != info["sha256"]:
-                    raise MigrationError("Existing file conflicts; not overwritten: " + final)
-                skipped += 1
-            elif state_now == "NONE" and info["bytes"] <= CHUNK:
-                report("Copying " + key)
-                _put_small(adb, target, local, temp, final, info, mtime)
-                transmitted += info["bytes"]
-                newly += 1
-            else:
-                offset = 0 if state_now == "NONE" else int(state_now.split()[1])
-                report("Copying " + key)
-                adb.raw(target, f"mkdir -p {q(final.rsplit('/', 1)[0])}")
-                transfer_partial(adb, target, local, temp, info, check, update, offset=offset)
-                _finalise(adb, target, temp, final, info, mtime)
-                newly += 1
-            verified.append(key)
-            done += info["bytes"]
-            since_space += info["bytes"]
-            progress(done, max(total, 1))
-            if since_space >= SPACE_CHECK:
-                ensure_space(total - done)
-                since_space = 0
-            if time.monotonic() - last_save >= JOURNAL_INTERVAL:
-                save_json(session, state)
-                last_save = time.monotonic()
-                rate = transmitted / max(time.monotonic() - start, 0.001)
-                eta = (total - done) / rate if rate else 0
-                report(
-                    f"{len(verified)}/{len(paths)} verified; {rate / 1024**2:.2f} MiB/s; "
-                    f"about {eta / 60:.0f} min remaining."
-                )
-        state.update(status="verified", files=len(verified), newly_copied=newly, reused=skipped)
+            transfer_partial(adb, target, root / "files" / key, temp, info, check, update, offset=offset)
+            _finalise(adb, target, temp, final, info, mtimes.get(key))
+            finished([key], new=True)
+        # Remove our own hidden staging folder, with any leftovers of interrupted batches.
+        adb.raw(
+            target,
+            f"if [ -d {q(stage)} ] && [ ! -L {q(stage)} ]; then rm -f {q(stage)}/* {q(stage)}/.??*; rmdir {q(stage)}; fi; true",
+        )
+        state.update(
+            status="verified", files=len(verified), newly_copied=counts["newly"], reused=counts["skipped"]
+        )
         state.pop("error", None)
         save_json(session, state)
         return {
@@ -232,8 +249,8 @@ def _resume_restore(adb, target, root, session, report, progress, stop, telemetr
             "destination": "Standard folders / Migration-" + token,
             "backup": str(root),
             "journal": str(session),
-            "reused": skipped,
-            "newly_copied": newly,
+            "reused": counts["skipped"],
+            "newly_copied": counts["newly"],
         }
     except Exception as e:
         state.update(status="incomplete", error=str(e))
@@ -243,30 +260,85 @@ def _resume_restore(adb, target, root, session, report, progress, stop, telemetr
         ) from e
 
 
-def _status(adb, target, final, temp):
-    try:
-        value = adb.raw(target, status_script(final, temp))
-    except MigrationError as e:
-        if getattr(e, "code", None) == 81:
-            raise MigrationError("Unexpected destination object: " + final) from e
-        raise
-    if value in ("FINAL", "NONE") or re.fullmatch(r"PART [0-9]+", value):
-        return value
-    raise MigrationError("Unexpected destination status: " + final)
-
-
-def _put_small(adb, target, local, temp, final, info, mtime):
-    data = local.read_bytes()
-    if len(data) != info["bytes"]:
-        raise MigrationError("Local backup changed: " + str(local))
-    try:
-        out = adb.binary_input(
-            target, put_small_script(temp, final, info["bytes"], info["sha256"], mtime), data
+def _statuses(adb, target, token, keys, check):
+    """FINAL, NONE or PART <n> for each file, many files per phone command."""
+    out = {}
+    for i in range(0, len(keys), STATUS_BATCH):
+        check()
+        group = keys[i : i + STATUS_BATCH]
+        script = "\n".join(
+            f"( {status_script(final_path(token, k), temp_path(token, k))} ) || echo BAD" for k in group
         )
-    except MigrationError as e:
-        raise MigrationError(explain(e) + ": " + final, getattr(e, "code", None)) from e
-    if out != "DONE":
-        raise MigrationError("Final file could not be verified: " + final)
+        lines = adb.script(target, script + "\n").splitlines()
+        if len(lines) != len(group):
+            raise MigrationError("Incomplete destination status response.")
+        for k, line in zip(group, lines):
+            if line == "BAD":
+                raise MigrationError("Unexpected destination object: " + final_path(token, k))
+            if line not in ("FINAL", "NONE") and not re.fullmatch(r"PART [0-9]+", line):
+                raise MigrationError("Unexpected destination status: " + final_path(token, k))
+            out[k] = line
+    return out
+
+
+def _verify_existing(adb, target, token, group, files):
+    """Hash files already on the destination; any difference stops the restore."""
+    script = "\n".join(
+        f"h=$(sha256sum < {q(final_path(token, k))}) && echo ${{h%% *}} || echo ERR" for k in group
+    )
+    lines = adb.script(target, script + "\n", timeout=3600).splitlines()
+    if len(lines) != len(group):
+        raise MigrationError("Incomplete destination hash response.")
+    for k, line in zip(group, lines):
+        if not HASH.fullmatch(line) or line != files[k]["sha256"]:
+            raise MigrationError("Existing file conflicts; not overwritten: " + final_path(token, k))
+
+
+def _push_batch(adb, target, root, token, stage, group, files, mtimes):
+    """Push several files into our hidden staging folder, then check and publish each."""
+    batch = uuid.uuid4().hex[:12]
+    local = root / (".push-" + batch)
+    local.mkdir(mode=0o700)
+    names = []
+    try:
+        for i, key in enumerate(group):
+            name = f"{batch}-{i}"
+            source = root / "files" / key
+            try:
+                os.link(source, local / name)
+            except OSError:
+                shutil.copyfile(source, local / name)
+            names.append(name)
+        size = sum(files[k]["bytes"] for k in group)
+        adb.run(
+            "push",
+            *[str(local / n) for n in names],
+            stage + "/",
+            serial=target,
+            timeout=transfer_timeout(size),
+        )
+    finally:
+        for n in names:
+            (local / n).unlink(missing_ok=True)
+        local.rmdir()
+    lines = []
+    for i, key in enumerate(group):
+        final = final_path(token, key)
+        publish = finalise_script(
+            stage + "/" + names[i], final, files[key]["bytes"], files[key]["sha256"], mtimes.get(key)
+        )
+        lines.append(
+            f"( mkdir -p {q(final.rsplit('/', 1)[0])} || exit 82; {publish} ) >/dev/null "
+            f"|| {{ echo FAIL {i} $?; exit 0; }}"
+        )
+    out = adb.script(target, "\n".join(lines) + "\necho ALL\n", timeout=transfer_timeout(size) + 600).split()
+    if out[:1] == ["FAIL"] and len(out) >= 3 and out[1].isdecimal() and int(out[1]) < len(group):
+        key = group[int(out[1])]
+        raise MigrationError(
+            f"{explain(MigrationError('', int(out[2])))}: {final_path(token, key)}", int(out[2])
+        )
+    if out != ["ALL"]:
+        raise MigrationError("Unexpected response while checking copied files.")
 
 
 def _finalise(adb, target, temp, final, info, mtime):

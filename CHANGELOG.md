@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.12.0
+
+- One **Transfer** button: it checks both phones and free space, asks once, then copies. The old two-step check-then-start flow is gone from the main window.
+- Pressing **Transfer** after an interrupted transfer offers to continue it; the manual resume dialogs moved under **Advanced**.
+- Plainer progress: which step is running, gigabytes done, speed and time left.
+- The vault location is remembered; later launches only ask for the passphrase, and a wrong passphrase can be retried.
+- Files up to 64 MiB now travel in batches with adb's file protocol (`adb pull`/`adb push`), still checked against SHA-256 hashes taken on both phones. On the 302-file test, the S24 side went from 45 ADB commands to 18 and the Fairphone side from 326 to 26. Big videos keep the byte-resumable path.
+- Resuming a restore checks what is already on the destination many files per command.
+- ⇄ button to swap source and destination; clearer messages when a phone is not ready.
+
+
 ## 0.11.0
 
 - Much faster on real photo libraries: the source is indexed and hashed many files per phone command, small files are read and written in far fewer commands, and the destination needs about one command per small file. On a 302-file test the S24 side went from 2,430 ADB commands to 45, and the Fairphone side from 3,348 to 326.

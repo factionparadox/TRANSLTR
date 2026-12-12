@@ -5,7 +5,8 @@
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 from pathlib import Path
-import queue, threading, base64, argparse, os
+import queue, threading, base64, argparse, os, json
+from datetime import datetime
 from vault import Vault, VaultError
 from engine import USBADB, default_pair, prepare, execute, FOLDERS
 from extensions import packages, transfer_apps, recover
@@ -41,8 +42,58 @@ Banking and payment apps: expect to sign in and re-register on the new phone. Ca
 eSIM: if your mobile plan is an eSIM, ask your carrier how to move it before resetting the S24."""
 
 
+NAMES = {"DCIM": "Camera (DCIM)", "Download": "Downloads"}
+
+
 def gib(n):
     return f"{n/1024**3:.2f} GiB"
+
+
+def duration(seconds):
+    m = int(seconds // 60)
+    return f"{m // 60} h {m % 60} min" if m >= 60 else f"{max(m, 1)} min"
+
+
+def unfinished(parent, source, target):
+    """The newest interrupted transfer between these phones in this backup folder, if any.
+
+    Returns kind "source" (backup incomplete), "restore" (journal incomplete)
+    or "restore-new" (backup verified, restore never started).
+    """
+    found = []
+    for root in Path(parent).glob("Android-migration-*"):
+        if root.is_symlink() or not root.is_dir():
+            continue
+        try:
+            journal = root / "source-journal.json"
+            if not journal.is_file():
+                continue
+            state = json.loads(journal.read_text())
+            if state.get("source") != source:
+                continue
+            when = datetime.fromtimestamp(journal.stat().st_mtime).strftime("%d %b %H:%M")
+            if state.get("status") != "verified":
+                found.append((journal.stat().st_mtime, {"kind": "source", "backup": str(root), "when": when}))
+                continue
+            restores = []
+            for j in root.glob("resume-*.json"):
+                r = json.loads(j.read_text())
+                if r.get("target") == target:
+                    restores.append((j.stat().st_mtime, j, r))
+            if not restores:
+                found.append(
+                    (journal.stat().st_mtime, {"kind": "restore-new", "backup": str(root), "when": when})
+                )
+                continue
+            mtime, j, r = max(restores, key=lambda x: x[0])
+            if r.get("status") != "verified":
+                when = datetime.fromtimestamp(mtime).strftime("%d %b %H:%M")
+                found.append(
+                    (mtime, {"kind": "restore", "backup": str(root), "journal": str(j), "when": when})
+                )
+        except (OSError, ValueError):
+            continue
+    return max(found, key=lambda x: x[0])[1] if found else None
 
 
 class App:
@@ -51,182 +102,199 @@ class App:
         self.root = root
         self.adb = adb or USBADB()
         self.q = queue.Queue()
-        self.busy = False
-        self.scanning = False
+        self.busy = self.scanning = self.initialized = False
         self.devices = []
         self.labels = {}
         self.plan = None
+        self.auto_start = False
         self.stop = threading.Event()
-        self.initialized = False
         self.remembered_pair = (None, None)
-        root.title("TRANSLTR · v0.11.0")
-        root.geometry("1050x790")
-        root.minsize(790, 660)
+        self.tree = None  # devices are shown as plain text, not a table
+        root.title("TRANSLTR · v0.12.0")
+        root.geometry("900x800")
+        root.minsize(760, 600)
         root.protocol("WM_DELETE_WINDOW", self.close)
         style = ttk.Style(root)
-        style.configure("Title.TLabel", font=("TkDefaultFont", 17, "bold"))
-        style.configure("Section.TLabel", font=("TkDefaultFont", 11, "bold"))
-        shell = ttk.Frame(root, padding=14)
+        style.configure("Title.TLabel", font=("TkDefaultFont", 20, "bold"))
+        style.configure("Phase.TLabel", font=("TkDefaultFont", 12, "bold"))
+        style.configure("Big.TButton", font=("TkDefaultFont", 13, "bold"), padding=(26, 10))
+        shell = ttk.Frame(root, padding=16)
         shell.pack(fill="both", expand=True)
         ttk.Label(shell, text="TRANSLTR", style="Title.TLabel").pack(anchor="w")
         ttk.Label(
-            shell, text="Your escape hatch from Google  •  Local USB transfer  •  No source deletion"
-        ).pack(anchor="w", pady=(0, 9))
-        prep = ttk.LabelFrame(shell, text="1   Prepare and connect", padding=8)
-        prep.pack(fill="x")
-        ttk.Label(
-            prep,
-            text="Both phones: finish setup, enable USB debugging, unlock and approve this computer.\nS24: temporarily disable Auto Blocker if it prevents debugging. Connect two USB data cables.",
-            wraplength=950,
-        ).pack(anchor="w")
-        bar = ttk.Frame(prep)
-        bar.pack(fill="x", pady=(5, 0))
-        ttk.Button(
-            bar,
-            text="Full setup instructions",
-            command=lambda: messagebox.showinfo("Phone preparation", HELP, parent=root),
-        ).pack(side="left")
-        self.refresh = ttk.Button(bar, text="Refresh devices", command=self.scan)
-        self.refresh.pack(side="left", padx=7)
-        self.status = tk.StringVar(value="Looking for Android devices…")
-        ttk.Label(bar, textvariable=self.status, wraplength=650).pack(side="left", fill="x", expand=True)
-        dev = ttk.LabelFrame(shell, text="2   Select source and destination", padding=8)
-        dev.pack(fill="x", pady=8)
-        self.tree = ttk.Treeview(
-            dev, columns=("model", "serial", "state", "detail"), show="headings", height=3
-        )
-        for col, title, width in [
-            ("model", "Device", 150),
-            ("serial", "Serial", 145),
-            ("state", "State", 115),
-            ("detail", "What to do", 475),
-        ]:
-            self.tree.heading(col, text=title)
-            self.tree.column(col, width=width, stretch=col == "detail")
-        self.tree.pack(fill="x")
-        self.tree.bind("<<TreeviewSelect>>", self.show_detail)
-        self.device_detail = tk.StringVar(value="Select a row for its full status.")
-        ttk.Label(dev, textvariable=self.device_detail, wraplength=940).pack(fill="x", pady=(3, 0))
-        selectors = ttk.Frame(dev)
-        selectors.pack(fill="x", pady=(5, 0))
-        selectors.columnconfigure(1, weight=1)
-        selectors.columnconfigure(3, weight=1)
-        self.source = tk.StringVar()
-        self.target = tk.StringVar()
-        ttk.Label(selectors, text="FROM").grid(row=0, column=0, padx=(0, 5))
-        self.src = ttk.Combobox(selectors, textvariable=self.source, state="readonly")
+            shell,
+            text="Move your phone to a new one over USB. Encrypted on this computer. Nothing is deleted.",
+        ).pack(anchor="w", pady=(0, 10))
+
+        phones = ttk.LabelFrame(shell, text="1   Phones", padding=10)
+        phones.pack(fill="x")
+        row = ttk.Frame(phones)
+        row.pack(fill="x")
+        row.columnconfigure(1, weight=1)
+        row.columnconfigure(4, weight=1)
+        self.source, self.target = tk.StringVar(), tk.StringVar()
+        ttk.Label(row, text="From").grid(row=0, column=0, padx=(0, 6))
+        self.src = ttk.Combobox(row, textvariable=self.source, state="readonly")
         self.src.grid(row=0, column=1, sticky="ew")
-        ttk.Label(selectors, text="TO").grid(row=0, column=2, padx=9)
-        self.dst = ttk.Combobox(selectors, textvariable=self.target, state="readonly")
-        self.dst.grid(row=0, column=3, sticky="ew")
+        self.swap_button = ttk.Button(row, text="⇄", width=3, command=self.swap)
+        self.swap_button.grid(row=0, column=2, padx=8)
+        ttk.Label(row, text="To").grid(row=0, column=3, padx=(0, 6))
+        self.dst = ttk.Combobox(row, textvariable=self.target, state="readonly")
+        self.dst.grid(row=0, column=4, sticky="ew")
         for w in (self.src, self.dst):
             w.bind("<<ComboboxSelected>>", self.remember_selection)
-        data = ttk.LabelFrame(shell, text="3   Select shared files and backup location", padding=8)
-        data.pack(fill="x")
+        bar = ttk.Frame(phones)
+        bar.pack(fill="x", pady=(6, 0))
+        self.status = tk.StringVar(value="Looking for phones…")
+        ttk.Label(bar, textvariable=self.status, wraplength=560, justify="left").pack(
+            side="left", fill="x", expand=True
+        )
+        ttk.Button(
+            bar,
+            text="How to connect",
+            command=lambda: messagebox.showinfo("Phone preparation", HELP, parent=root),
+        ).pack(side="right")
+        self.refresh = ttk.Button(bar, text="Refresh", command=self.scan)
+        self.refresh.pack(side="right", padx=6)
+        self.device_detail = tk.StringVar(value="")
+        ttk.Label(phones, textvariable=self.device_detail, wraplength=820, justify="left").pack(fill="x")
+
+        data = ttk.LabelFrame(shell, text="2   What to move", padding=10)
+        data.pack(fill="x", pady=10)
         self.vars = {
-            f: tk.BooleanVar(value=f in ("DCIM", "Pictures", "Movies", "Music", "Documents", "Download"))
+            f: tk.BooleanVar(
+                value=f in ("DCIM", "Pictures", "Movies", "Music", "Documents", "Download", "Recordings")
+            )
             for f in FOLDERS
         }
         self.checks = []
         for i, (f, v) in enumerate(self.vars.items()):
-            w = ttk.Checkbutton(data, text=f, variable=v, command=self.invalidate)
-            w.grid(row=i // 4, column=i % 4, sticky="w", padx=5)
+            w = ttk.Checkbutton(data, text=NAMES.get(f, f), variable=v, command=self.invalidate)
+            w.grid(row=i // 4, column=i % 4, sticky="w", padx=5, pady=1)
             self.checks.append(w)
         self.parent = tk.StringVar(value=str(vault.data if vault else Path.home()))
-        ttk.Label(
-            data, text="Encrypted vault workspace:" if vault else "Computer backup folder (plaintext):"
-        ).grid(row=3, column=0, sticky="w", pady=5)
-        self.entry = ttk.Entry(data, textvariable=self.parent)
-        self.entry.grid(row=3, column=1, columnspan=2, sticky="ew", padx=5)
-        data.columnconfigure(2, weight=1)
-        self.browse = ttk.Button(data, text="Browse…", command=self.browse_dir)
-        self.browse.grid(row=3, column=3, sticky="e")
-        self.parent.trace_add("write", lambda *a: self.invalidate())
-        if vault:
-            self.entry.configure(state="readonly")
-            self.browse.configure(state="disabled")
-        self.layout = tk.StringVar(value="resume")
-        self.layouts = []
-        for i, (label, value) in enumerate(
-            (
-                ("Standard Android folders (new import subfolders)", "media"),
-                ("Single Download import folder", "staged"),
-            )
-        ):
-            w = ttk.Radiobutton(data, text=label, value=value, variable=self.layout, command=self.invalidate)
-            w.grid(row=4, column=i * 2, columnspan=2, sticky="w")
-            self.layouts.append(w)
-        w = ttk.Radiobutton(
-            data,
-            text="Resumable standard folders (recommended for recovery)",
-            value="resume",
-            variable=self.layout,
-            command=self.invalidate,
+        self.where = tk.StringVar()
+        ttk.Label(data, textvariable=self.where, foreground="#555").grid(
+            row=3, column=0, columnspan=4, sticky="w", pady=(6, 0)
         )
-        w.grid(row=5, column=0, columnspan=4, sticky="w")
-        self.layouts.append(w)
-        self.auto_reconnect = tk.BooleanVar(value=True)
-        self.reconnect_check = ttk.Checkbutton(
-            data,
-            text="Automatically resume USB interruptions (same phone, up to 2 minutes per attempt)",
-            variable=self.auto_reconnect,
-        )
-        self.reconnect_check.grid(row=6, column=0, columnspan=4, sticky="w")
-        ttk.Label(
-            data,
-            text="Shared files, selected APKs and guided personal-data exports. Private app data is not directly accessible.",
-        ).grid(row=7, column=0, columnspan=4, sticky="w")
-        run = ttk.LabelFrame(shell, text="4   Check and transfer", padding=8)
-        run.pack(fill="both", expand=True, pady=(8, 0))
+        self.parent.trace_add("write", lambda *a: (self.invalidate(), self.show_where()))
+        self.show_where()
+
+        run = self.run_frame = ttk.LabelFrame(shell, text="3   Transfer", padding=10)
+        run.pack(fill="both", expand=True)
         controls = ttk.Frame(run)
         controls.pack(fill="x")
-        self.pre = ttk.Button(controls, text="Check readiness & space", command=self.preflight)
-        self.pre.pack(side="left")
-        self.go = ttk.Button(controls, text="Begin verified transfer", command=self.start, state="disabled")
-        self.go.pack(side="left", padx=8)
-        self.cancel = ttk.Button(
-            controls, text="Stop after current operation", command=self.request_stop, state="disabled"
+        self.go = ttk.Button(
+            controls, text="Transfer", style="Big.TButton", command=self.transfer, state="disabled"
         )
-        self.cancel.pack(side="left")
-        extra = ttk.Frame(run)
-        extra.pack(fill="x", pady=(5, 0))
-        self.apps = ttk.Button(extra, text="Select and migrate apps…", command=self.list_apps)
-        self.apps.pack(side="left")
-        self.recovery = ttk.Button(extra, text="Restore verified backup…", command=self.restore_backup)
-        self.recovery.pack(side="left", padx=8)
-        self.structured = ttk.Button(
-            extra, text="Personal data & app backups…", command=self.structured_dialog
-        )
-        self.structured.pack(side="left")
-        self.checklist = ttk.Button(
-            extra,
-            text="Leaving Google: checklist",
-            command=lambda: messagebox.showinfo("Before you leave the S24", CHECKLIST, parent=root),
-        )
-        self.checklist.pack(side="left", padx=8)
-        self.resume = ttk.Button(run, text="Resumable file restore…", command=self.resume_dialog)
-        self.resume.pack(anchor="w", pady=(4, 0))
-        self.source_resume = ttk.Button(
-            run, text="Resume interrupted source backup…", command=self.source_resume_dialog
-        )
-        self.source_resume.pack(anchor="w", pady=(4, 0))
+        self.go.pack(side="left")
+        self.cancel = ttk.Button(controls, text="Stop", command=self.request_stop, state="disabled")
+        self.cancel.pack(side="left", padx=10)
+        self.phase = tk.StringVar(value="")
+        ttk.Label(run, textvariable=self.phase, style="Phase.TLabel").pack(anchor="w", pady=(10, 2))
         self.progress = ttk.Progressbar(run, mode="determinate", maximum=100)
-        self.progress.pack(fill="x", pady=6)
+        self.progress.pack(fill="x")
         self.transfer_status = tk.StringVar(value="")
-        ttk.Label(run, textvariable=self.transfer_status, wraplength=960).pack(anchor="w", fill="x")
-        self.summary = tk.StringVar(
-            value="Select two ready devices. Destination files will be placed in new import subfolders."
+        ttk.Label(run, textvariable=self.transfer_status, wraplength=820).pack(
+            anchor="w", fill="x", pady=(4, 0)
         )
-        ttk.Label(run, textvariable=self.summary, wraplength=960).pack(anchor="w", fill="x")
+        self.summary = tk.StringVar(value="Connect both phones. TRANSLTR picks the Samsung as the source.")
+        ttk.Label(run, textvariable=self.summary, wraplength=820, justify="left").pack(
+            anchor="w", fill="x", pady=(4, 6)
+        )
         logframe = ttk.Frame(run)
-        logframe.pack(fill="both", expand=True, pady=(5, 0))
+        logframe.pack(fill="both", expand=True)
         self.log = tk.Text(logframe, height=5, wrap="word", state="disabled")
         self.log.pack(side="left", fill="both", expand=True)
         scroll = ttk.Scrollbar(logframe, command=self.log.yview)
         scroll.pack(side="right", fill="y")
         self.log.configure(yscrollcommand=scroll.set)
+
+        more = ttk.Frame(shell)
+        # Packed at the bottom before the transfer area, so it never gets squeezed out.
+        more.pack(fill="x", pady=(10, 0), side="bottom", before=run)
+        self.apps = ttk.Button(more, text="Apps…", command=self.list_apps)
+        self.apps.pack(side="left")
+        self.structured = ttk.Button(more, text="Contacts, messages & more…", command=self.structured_dialog)
+        self.structured.pack(side="left", padx=6)
+        self.checklist = ttk.Button(
+            more,
+            text="Leaving Google: checklist",
+            command=lambda: messagebox.showinfo("Before you leave the S24", CHECKLIST, parent=root),
+        )
+        self.checklist.pack(side="left")
+        self.advanced_shown = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            more, text="Advanced", variable=self.advanced_shown, command=self.toggle_advanced
+        ).pack(side="right")
+
+        # Advanced and recovery tools, hidden until asked for.
+        self.advanced = ttk.LabelFrame(shell, text="Advanced and recovery", padding=8)
+        loc = ttk.Frame(self.advanced)
+        loc.pack(fill="x")
+        ttk.Label(loc, text="Encrypted vault workspace:" if vault else "Backup folder (not encrypted):").pack(
+            side="left"
+        )
+        self.entry = ttk.Entry(loc, textvariable=self.parent)
+        self.entry.pack(side="left", fill="x", expand=True, padx=5)
+        self.browse = ttk.Button(loc, text="Browse…", command=self.browse_dir)
+        self.browse.pack(side="left")
+        if vault:
+            self.entry.configure(state="readonly")
+            self.browse.configure(state="disabled")
+        self.layout = tk.StringVar(value="resume")
+        self.layouts = []
+        opts = ttk.Frame(self.advanced)
+        opts.pack(fill="x", pady=4)
+        for label, value in (
+            ("Resumable, standard folders (recommended)", "resume"),
+            ("Folder copy, standard folders", "media"),
+            ("Folder copy, one Download folder", "staged"),
+        ):
+            w = ttk.Radiobutton(opts, text=label, value=value, variable=self.layout, command=self.invalidate)
+            w.pack(side="left", padx=(0, 10))
+            self.layouts.append(w)
+        self.auto_reconnect = tk.BooleanVar(value=True)
+        self.reconnect_check = ttk.Checkbutton(
+            self.advanced,
+            text="Carry on automatically when a cable is unplugged and the same phone returns",
+            variable=self.auto_reconnect,
+        )
+        self.reconnect_check.pack(anchor="w")
+        tools = ttk.Frame(self.advanced)
+        tools.pack(fill="x", pady=(4, 0))
+        self.pre = ttk.Button(tools, text="Check only", command=self.preflight)
+        self.pre.pack(side="left")
+        self.source_resume = ttk.Button(tools, text="Resume a backup…", command=self.source_resume_dialog)
+        self.source_resume.pack(side="left", padx=6)
+        self.resume = ttk.Button(tools, text="Resume a restore…", command=self.resume_dialog)
+        self.resume.pack(side="left")
+        self.recovery = ttk.Button(tools, text="Restore a backup (folder copy)…", command=self.restore_backup)
+        self.recovery.pack(side="left", padx=6)
         self.root.after(100, self.poll)
         self.root.after(50, self.scan)
+
+    def toggle_advanced(self):
+        if self.advanced_shown.get():
+            self.advanced.pack(fill="x", pady=(10, 0), side="bottom", before=self.run_frame)
+        else:
+            self.advanced.pack_forget()
+
+    def show_where(self):
+        where = self.parent.get()
+        self.where.set(
+            f"Backups are kept, encrypted, in your vault ({getattr(self.vault, 'cipher', where)})."
+            if self.vault
+            else f"Backups are kept in {where} (not encrypted)."
+        )
+
+    def swap(self):
+        if self.busy:
+            return
+        a, b = self.source.get(), self.target.get()
+        self.source.set(b)
+        self.target.set(a)
+        self.remember_selection()
 
     def logline(self, s):
         self.log.configure(state="normal")
@@ -234,22 +302,13 @@ class App:
         self.log.see("end")
         self.log.configure(state="disabled")
 
-    def show_detail(self, _=None):
-        sel = self.tree.selection()
-        if sel:
-            d = next((x for x in self.devices if x.serial == sel[0]), None)
-            if d:
-                self.device_detail.set(
-                    f'{d.label} | {d.transport} | Android {d.android or "unknown"} | {d.detail}'
-                )
+    def pair(self):
+        a, b = self.labels.get(self.source.get()), self.labels.get(self.target.get())
+        return (a, b) if a and b and a != b else (None, None)
 
     def invalidate(self):
         self.plan = None
-        self.go.configure(state="disabled")
-        if not self.busy:
-            self.summary.set(
-                "Run readiness & space check before transfer. Existing destination files are kept."
-            )
+        self.go.configure(state="normal" if self.pair()[0] and not self.busy else "disabled")
 
     def checked_path(self, path):
         if not self.vault:
@@ -298,14 +357,6 @@ class App:
         new_ready = {(d.serial, d.state, d.model, d.manufacturer) for d in devices}
         if old_ready != new_ready:
             self.invalidate()
-        for row in self.tree.get_children():
-            self.tree.delete(row)
-        seen = set()
-        for d in devices:
-            if d.serial in seen:
-                continue
-            seen.add(d.serial)
-            self.tree.insert("", "end", iid=d.serial, values=(d.label, d.serial, d.state, d.detail))
         self.labels = {
             f"{d.label} [{d.serial}]": d.serial
             for d in devices
@@ -322,12 +373,17 @@ class App:
         self.remembered_pair = old_pair
         self.source.set(reverse.get(old_pair[0], ""))
         self.target.set(reverse.get(old_pair[1], ""))
-        self.status.set(
-            f"{len(devices)} detected; {len(self.labels)} ready."
-            if devices
-            else "No devices detected — check setup, cables and debugging."
-        )
-        self.pre.configure(state="normal" if len(self.labels) >= 2 else "disabled")
+        ready = len(self.labels)
+        if not devices:
+            self.status.set("No phones found. Plug both in with USB debugging on (see How to connect).")
+        elif ready < 2:
+            self.status.set(f"{len(devices)} phone(s) found, {ready} ready. Both need to be ready.")
+        else:
+            self.status.set("Both phones ready. Check From and To, then press Transfer.")
+        waiting = [f"{d.label}: {d.detail}" for d in devices if not d.ready]
+        self.device_detail.set("\n".join(waiting))
+        self.pre.configure(state="normal" if ready >= 2 else "disabled")
+        self.invalidate()
 
     def set_busy(self, value):
         self.busy = value
@@ -340,6 +396,7 @@ class App:
                 self.browse,
                 self.pre,
                 self.refresh,
+                self.swap_button,
                 self.apps,
                 self.recovery,
                 self.structured,
@@ -353,11 +410,13 @@ class App:
         if self.vault:
             self.entry.configure(state="disabled" if value else "readonly")
             self.browse.configure(state="disabled")
-        self.go.configure(state="disabled")
         self.cancel.configure(state="disabled")
         if value:
+            self.go.configure(state="disabled")
             self.progress.configure(value=0)
             self.transfer_status.set("")
+        else:
+            self.invalidate()
 
     def preflight(self):
         if self.busy or self.scanning:
@@ -373,7 +432,8 @@ class App:
         self.initialized = True
         self.invalidate()
         self.set_busy(True)
-        self.summary.set("Checking Android readiness and estimating required space…")
+        self.phase.set("Checking both phones…")
+        self.summary.set("Checking the phones, measuring what to copy and checking free space…")
 
         def job():
             try:
@@ -391,6 +451,44 @@ class App:
             enabled=self.auto_reconnect.get(), stop=self.stop.is_set, report=lambda s: self.q.put(("log", s))
         )
 
+    def transfer(self):
+        """The one button: offer to finish an interrupted transfer, else check and start."""
+        if self.busy or self.scanning:
+            return
+        a, b = self.pair()
+        if not a:
+            messagebox.showerror("Choose phones", "Choose two different ready phones.", parent=self.root)
+            return
+        parent = self.checked_path(self.parent.get())
+        if not parent:
+            return
+        found = unfinished(parent, a, b)
+        if found and messagebox.askyesno(
+            "Unfinished transfer",
+            f"An earlier transfer between these phones did not finish ({found['when']}).\n\n"
+            "Continue it? Files already copied and checked are not copied again.\n"
+            "Choose No to start a new transfer.",
+            parent=self.root,
+        ):
+            return self.continue_transfer(found)
+        self.auto_start = True
+        self.preflight()
+
+    def continue_transfer(self, found):
+        a, b = self.pair()
+        src = next(d for d in self.devices if d.serial == a)
+        dst = next(d for d in self.devices if d.serial == b)
+        self.begin("Continuing the unfinished transfer…")
+        self.run_phases(
+            src, dst, found["backup"], found.get("journal"), backup_done=found["kind"] != "source"
+        )
+
+    def begin(self, message):
+        self.set_busy(True)
+        self.stop.clear()
+        self.cancel.configure(state="normal")
+        self.summary.set(message)
+
     def start(self):
         p = self.plan
         if not p or self.busy or self.scanning:
@@ -399,76 +497,96 @@ class App:
             return
         layout = self.layout.get()
         location = (
-            "new subfolders inside standard Android folders"
+            "new Migration folders inside its usual folders (Camera, Music…)"
             if layout in ("media", "resume")
-            else "one new Download folder"
+            else "one new folder in Downloads"
         )
         if not messagebox.askyesno(
-            "Confirm direction",
-            f"FROM {p.source.label} [{p.source.serial}]\nTO {p.target.label} [{p.target.serial}]\n\nCopy {gib(p.size)} (estimate) into {location}. Source files will not be deleted. Keep both phones attached. Proceed?",
+            "Start the transfer?",
+            f"Copy about {gib(p.size)} from {p.source.label} to {p.target.label}.\n\n"
+            f"Files go into {location}. Nothing on the {p.source.label} is changed or deleted, "
+            "and nothing already on the new phone is overwritten.\n\n"
+            "Keep both phones plugged in and unlocked. If a cable comes out, plug it back in and it carries on.",
             parent=self.root,
         ):
+            self.phase.set("")
             return
-        self.set_busy(True)
-        self.stop.clear()
-        self.cancel.configure(state="normal")
-        self.summary.set(
-            "Backing up source; destination progress resets for the resumable phase."
-            if layout == "resume"
-            else "Transferring — completed bytes across backup, copy and read-back; updates at folder boundaries."
-        )
-        options = self.recovery_options()
+        self.begin("Transferring…")
+        if layout == "resume":
+            self.run_phases(p.source, p.target, None, None, plan=p)
+            return
+        self.phase.set("Copying folders and reading them back to check them")
 
         def job():
             try:
                 log = lambda s: self.q.put(("log", s))
                 prog = lambda n, t: self.q.put(("progress", (n, t)))
-                if layout == "resume":
-                    phase_ready(self.adb, identity(p.source), **options)
-                    backup = journalled(
+                self.q.put(("complete", execute(self.adb, p, log, self.stop.is_set, prog, layout=layout)))
+            except Exception as e:
+                self.q.put(("error", str(e)))
+
+        threading.Thread(target=job, daemon=True).start()
+
+    def run_phases(self, src, dst, backup, journal, backup_done=False, plan=None):
+        """Step 1: back up the source into the vault. Step 2: restore to the destination."""
+        options = self.recovery_options()
+        log = lambda s: self.q.put(("log", s))
+        prog = lambda n, t: self.q.put(("progress", (n, t)))
+        tele = lambda data: self.q.put(("telemetry", data))
+
+        def job():
+            try:
+                folder = backup
+                if not backup_done:
+                    self.q.put(("phase", f"Step 1 of 2 · Copying from the {src.label} to this computer"))
+                    phase_ready(self.adb, identity(src), **options)
+                    result = journalled(
                         lambda session, created: source_backup(
                             self.adb,
-                            p.source.serial,
-                            p.parent,
-                            p.folders,
-                            p.missing,
+                            src.serial,
+                            plan.parent if plan else None,
+                            plan.folders if plan else (),
+                            plan.missing if plan else (),
                             session=session,
                             report=log,
                             progress=prog,
                             stop=self.stop.is_set,
-                            telemetry=lambda data: self.q.put(("telemetry", data)),
+                            telemetry=tele,
                             on_created=created,
                         ),
                         self.adb,
-                        identity(p.source),
+                        identity(src),
+                        session=backup,
                         **options,
                     )
-                    log("Backup complete. Starting byte-resumable destination phase.")
-                    prog(0, 1)
-                    phase_ready(self.adb, identity(p.target), **options)
-                    self.q.put(
-                        (
-                            "resumedone",
-                            journalled(
-                                lambda session, created: resume_restore(
-                                    self.adb,
-                                    p.target.serial,
-                                    backup["backup"],
-                                    session=session,
-                                    report=log,
-                                    progress=prog,
-                                    stop=self.stop.is_set,
-                                    telemetry=lambda data: self.q.put(("telemetry", data)),
-                                    on_created=created,
-                                ),
+                    folder = result["backup"]
+                    if result.get("not_included"):
+                        self.q.put(("notincluded", len(result["not_included"])))
+                prog(0, 1)
+                self.q.put(("phase", f"Step 2 of 2 · Copying to the {dst.label} and checking every file"))
+                phase_ready(self.adb, identity(dst), **options)
+                self.q.put(
+                    (
+                        "resumedone",
+                        journalled(
+                            lambda session, created: resume_restore(
                                 self.adb,
-                                identity(p.target),
-                                **options,
+                                dst.serial,
+                                folder,
+                                session=session,
+                                report=log,
+                                progress=prog,
+                                stop=self.stop.is_set,
+                                telemetry=tele,
+                                on_created=created,
                             ),
-                        )
+                            self.adb,
+                            identity(dst),
+                            session=journal,
+                            **options,
+                        ),
                     )
-                else:
-                    self.q.put(("complete", execute(self.adb, p, log, self.stop.is_set, prog, layout=layout)))
+                )
             except Exception as e:
                 self.q.put(("error", str(e)))
 
@@ -1069,9 +1187,16 @@ class App:
                 elif kind == "progress":
                     self.progress.configure(value=min(100, 100 * value[0] / max(1, value[1])))
                 elif kind == "telemetry":
-                    eta = "unknown" if value["eta"] is None else f"{value['eta']:.0f}s"
+                    left = "" if not value["eta"] else f" · about {duration(value['eta'])} left"
                     self.transfer_status.set(
-                        f"{value['file']} · {value['file_bytes']:,}/{value['file_total']:,} bytes · {value['rate']/1024**2:.2f} MiB/s · ETA {eta} · {value['phase']}"
+                        f"{gib(value['bytes'])} of {gib(value['total'])} · {value['rate'] / 1024**2:.1f} MiB/s{left}"
+                    )
+                elif kind == "phase":
+                    self.phase.set(value)
+                elif kind == "notincluded":
+                    self.logline(
+                        f"{value} file(s) arrived on the source during the backup and were not included. "
+                        "Run another transfer later to bring them across."
                     )
                 elif kind == "appchoices":
                     self.choose_apps(*value)
@@ -1089,9 +1214,13 @@ class App:
                 elif kind == "resumedone":
                     self.set_busy(False)
                     self.transfer_status.set("Verification complete.")
+                    self.phase.set("Done")
+                    self.progress.configure(value=100)
                     self.invalidate()
                     self.summary.set(
-                        f'Verified {value["files"]} files; {value["reused"]} reused; {value["newly_copied"]} copied.'
+                        f'Verified {value["files"]} files; {value["reused"]} reused; {value["newly_copied"]} copied.\n'
+                        f'Every file on the new phone matches the original. Look for the folders named {value["destination"].split(" / ")[-1]} '
+                        "in Camera (DCIM), Music and the other folders you chose."
                     )
                     self.logline("Resume journal: " + value["journal"])
                     self.root.after(100, self.scan)
@@ -1133,11 +1262,16 @@ class App:
                     self.set_busy(False)
                     self.plan = value
                     self.go.configure(state="normal")
+                    self.phase.set("")
                     self.summary.set(
                         f'{gib(value.size)} estimated · PC: {gib(value.host_free)} free (needs {gib(value.host_needed)}) · Phone: {gib(value.target_free)} free. Missing folders: {", ".join(value.missing) or "none"}.'
                     )
                     self.logline(f"Preflight passed: {value.source.label} → {value.target.label}.")
-                    self.root.after(3500, self.scan)
+                    if self.auto_start:
+                        self.auto_start = False
+                        self.start()
+                    else:
+                        self.root.after(3500, self.scan)
                 elif kind == "complete":
                     self.set_busy(False)
                     self.invalidate()
@@ -1146,14 +1280,114 @@ class App:
                     self.root.after(100, self.scan)
                 elif kind == "error":
                     self.set_busy(False)
+                    self.auto_start = False
                     self.transfer_status.set("Stopped or failed; see log.")
+                    self.phase.set("Stopped")
                     self.invalidate()
-                    self.summary.set("Operation stopped or failed. See log for details.")
+                    self.summary.set(
+                        "Stopped. Nothing is lost: press Transfer again to carry on from where it stopped. "
+                        "The details below say why it stopped."
+                    )
                     self.logline(value)
                     self.root.after(100, self.scan)
         except queue.Empty:
             pass
         self.root.after(100, self.poll)
+
+
+def config_file():
+    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(base) / "transltr" / "config.json"
+
+
+def remembered_vault():
+    """The vault folder used last time (only its location is stored, never the passphrase)."""
+    try:
+        folder = Path(json.loads(config_file().read_text())["vault"])
+        return folder if (folder / "gocryptfs.conf").is_file() else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def remember_vault(folder):
+    try:
+        path = config_file()
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        path.write_text(json.dumps({"vault": str(folder)}) + "\n")
+    except OSError:
+        pass
+
+
+def ask_passphrase(root, title, prompt):
+    return simpledialog.askstring(title, prompt, show="*", parent=root)
+
+
+def open_vault(root):
+    """Unlock the remembered vault, or create or choose one. None means the user gave up."""
+    folder = remembered_vault()
+    create = False
+    if folder is None:
+        choice = messagebox.askyesnocancel(
+            "Encrypted backups",
+            "TRANSLTR keeps the backup of your phone in an encrypted vault on this computer.\n\n"
+            "Yes: create a new vault.\nNo: open a vault you already have.\nCancel: exit.",
+            parent=root,
+        )
+        if choice is None:
+            return None
+        create = choice
+        default = Path.home() / "TRANSLTR-vault"
+        if (
+            create
+            and not default.exists()
+            and messagebox.askyesno(
+                "New vault",
+                f"Create the vault in {default}?\n\nChoose No to pick another empty folder.",
+                parent=root,
+            )
+        ):
+            folder = default
+        else:
+            picked = filedialog.askdirectory(
+                parent=root,
+                initialdir=str(Path.home()),
+                title=(
+                    "Choose an empty folder for the vault (not a cloud-synced folder)"
+                    if create
+                    else "Choose your TRANSLTR vault folder"
+                ),
+            )
+            if not picked:
+                return None
+            folder = Path(picked)
+    for attempt in range(3):
+        if create:
+            password = ask_passphrase(
+                root,
+                "New vault passphrase",
+                "Choose a passphrase of at least 12 characters (several words work well).\n"
+                "It is never stored. If you lose it, the backup cannot be opened.",
+            )
+            if password is not None and password != ask_passphrase(
+                root, "Confirm passphrase", "Type it again:"
+            ):
+                messagebox.showerror("Vault", "The passphrases do not match. Try again.", parent=root)
+                continue
+        else:
+            password = ask_passphrase(root, "Unlock vault", f"Passphrase for the vault in {folder}:")
+        if password is None:
+            return None
+        vault = Vault(folder)
+        try:
+            vault.open(password, create)
+        except (VaultError, OSError) as e:
+            messagebox.showerror("Vault not opened", str(e), parent=root)
+            continue
+        finally:
+            del password
+        remember_vault(vault.cipher)
+        return vault
+    return None
 
 
 def main():
@@ -1171,44 +1405,10 @@ def main():
     root.withdraw()
     vault = None
     if not args.unencrypted:
-        create = messagebox.askyesnocancel(
-            "Encrypted backups",
-            "Create a new encrypted vault?\nYes: create in an empty private folder.\nNo: unlock an existing vault.\nCancel: exit.",
-            parent=root,
-        )
-        if create is None:
+        vault = open_vault(root)
+        if vault is None:
             root.destroy()
             return 0
-        folder = filedialog.askdirectory(
-            parent=root, title="Select private ciphertext directory (not cloud sync)"
-        )
-        if not folder:
-            root.destroy()
-            return 0
-        password = simpledialog.askstring(
-            "Vault passphrase",
-            "Enter vault passphrase (never stored by this application):",
-            show="*",
-            parent=root,
-        )
-        if password is None:
-            root.destroy()
-            return 0
-        if create and password != simpledialog.askstring(
-            "Confirm passphrase", "Repeat your new passphrase:", show="*", parent=root
-        ):
-            messagebox.showerror("Vault", "Passphrases do not match.", parent=root)
-            root.destroy()
-            return 1
-        vault = Vault(folder)
-        try:
-            vault.open(password, create)
-        except (VaultError, OSError) as e:
-            messagebox.showerror("Vault not available", str(e), parent=root)
-            root.destroy()
-            return 1
-        finally:
-            del password
     else:
         if not messagebox.askyesno(
             "Unmanaged backup storage",

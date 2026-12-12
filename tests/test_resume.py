@@ -2,6 +2,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from engine import MigrationError
 from migrate import save_json, tree_hash
@@ -38,6 +39,7 @@ class TestResume(unittest.TestCase):
     def restore(self, journal=None):
         return resume_restore(self.adb, "FP6", self.backup, journal)
 
+    @patch("resume.BATCH_FILE", 0)  # every file takes the chunked, byte-resumable path
     def test_restart_skips_verified(self):
         self.adb.fail_second = True
         with self.assertRaisesRegex(MigrationError, "disconnect"):
@@ -51,6 +53,28 @@ class TestResume(unittest.TestCase):
         # The interrupted file resumed from its verified partial length.
         self.assertEqual(self.adb.sent, [1, 2, 3])
         self.assertEqual(next(self.root.glob("FP6/sdcard/Music/Migration-*/b.flac")).read_bytes(), b"bcdef")
+
+    def test_batch_interrupted_then_resumed(self):
+        (self.backup / "files/Music/c.flac").write_bytes(b"ccc")
+        files = tree_hash(self.backup / "files")
+        save_json(
+            self.backup / "manifest.json",
+            {"format": 1, "source": "S24", "folders": ["Music"], "files": files},
+        )
+        self.adb.fail_second = True
+        with patch("resume.batches", lambda names, records: ([n] for n in names)):
+            with self.assertRaisesRegex(MigrationError, "disconnect"):
+                self.restore()
+            self.adb.fail_second = False
+            result = self.restore(next(self.backup.glob("resume-*.json")))
+        self.assertEqual(result["reused"], 1)
+        self.assertEqual(result["newly_copied"], 2)
+        out = sorted(p.name for p in self.root.glob("FP6/sdcard/Music/Migration-*/*"))
+        self.assertEqual(out, ["a.flac", "b.flac", "c.flac"])  # staging folder removed
+
+    def test_one_push_for_small_files(self):
+        self.restore()
+        self.assertEqual(len([w for w in self.adb.writes if w[1] == "push"]), 1)
 
     def test_date_restored(self):
         self.restore()
@@ -93,6 +117,7 @@ class TestResume(unittest.TestCase):
         self.restore()
         self.assertEqual(len(sorted(self.root.glob("FP6/sdcard/Music/Migration-*"))), len(before) + 1)
 
+    @patch("resume.BATCH_FILE", 0)
     def test_link_in_destination_refused(self):
         self.adb.fail_second = True
         with self.assertRaises(MigrationError):

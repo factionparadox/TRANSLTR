@@ -31,7 +31,8 @@ class Device:
 
     @property
     def label(self):
-        return f"{self.manufacturer} {self.model}".strip() or self.serial
+        maker = self.manufacturer[:1].upper() + self.manufacturer[1:]
+        return f"{maker} {self.model}".strip() or self.serial
 
 
 STATES = {

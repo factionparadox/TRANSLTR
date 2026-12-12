@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from chunks import append_script, finalise_script, put_small_script, transfer_partial
+from chunks import append_script, batches, finalise_script, transfer_partial
 from engine import MigrationError
 from shellfake import ShellFake, needs_shell
 
@@ -122,19 +122,30 @@ class ScriptTests(unittest.TestCase):
         self.assertEqual(r.returncode, 81)
         self.assertEqual(target.read_bytes(), b"keep")
 
-    def test_put_small_and_no_overwrite(self):
+    def test_finalise_publishes_with_date_and_never_overwrites(self):
         body = b"photo"
         sha = hashlib.sha256(body).hexdigest()
-        final = self.root / "dir/a b.jpg"
-        temp = self.root / "dir/.a.part"
-        r = self.sh(put_small_script(str(temp), str(final), 5, sha, 1500000000), body)
+        final = self.root / "a b.jpg"
+        temp = self.root / ".a.part"
+        temp.write_bytes(body)
+        r = self.sh(finalise_script(str(temp), str(final), 5, sha, 1500000000))
         self.assertEqual((r.returncode, r.stdout.strip()), (0, b"DONE"), r.stderr)
         self.assertEqual(final.read_bytes(), body)
         self.assertEqual(int(final.stat().st_mtime), 1500000000)
         self.assertFalse(temp.exists())
-        r = self.sh(put_small_script(str(temp), str(final), 5, sha), b"other")
+        temp.write_bytes(body)
+        final.write_bytes(b"other")
+        r = self.sh(finalise_script(str(temp), str(final), 5, sha))
         self.assertEqual(r.returncode, 85)
-        self.assertEqual(final.read_bytes(), body)
+        self.assertEqual(final.read_bytes(), b"other")
+        self.assertTrue(temp.exists())
+
+    def test_batches(self):
+        records = {n: {"bytes": 10} for n in ("a/x", "b/x", "c/y", "d/z")}
+        self.assertEqual(list(batches(list(records), records, max_files=3)), [["a/x"], ["b/x", "c/y", "d/z"]])
+        self.assertEqual(
+            list(batches(list(records), records, max_bytes=20)), [["a/x"], ["b/x", "c/y"], ["d/z"]]
+        )
 
     def test_finalise_refuses_bad_hash(self):
         temp = self.root / ".t.part"

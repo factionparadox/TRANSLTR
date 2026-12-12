@@ -26,6 +26,10 @@ class TestSource(unittest.TestCase):
         self.music.write_bytes(bytes(range(256)) * (CHUNK // 256 * 2 + 4))  # three ranged reads
         os.utime(self.music, (1400000000, 1400000000))
         self.events = []
+        # Most tests here exercise the chunked, byte-resumable path used for big videos.
+        chunked = patch("source_backup.BATCH_FILE", 0)
+        chunked.start()
+        self.addCleanup(chunked.stop)
 
     def backup(self, session=None):
         return source_backup(
@@ -106,6 +110,22 @@ class TestSource(unittest.TestCase):
         root, m = inspect_backup(r["backup"])
         self.assertEqual(m["files"]["Music/track with spaces.flac"]["bytes"], 0)
 
+    @patch("source_backup.BATCH_FILE", 64 * 1024**2)
+    def test_batch_pull_interrupted_then_resumed(self):
+        for i in range(5):
+            self.fake.path("S24", f"/sdcard/Music/{i}.mp3").write_bytes(os.urandom(3000 + i))
+        self.fake.fail_at = 1
+        with self.assertRaisesRegex(MigrationError, "disconnect"):
+            self.backup()
+        self.fake.fail_at = None
+        root = next(self.root.glob("Android-migration-*"))
+        r = self.backup(root)
+        root, m = inspect_backup(r["backup"])
+        self.assertEqual(len(m["files"]), 6)
+        self.assertFalse(list((root / ".source-parts").glob("pull-*")))
+        self.assertEqual(int((root / "files/Music/track with spaces.flac").stat().st_mtime), 1400000000)
+
+    @patch("source_backup.BATCH_FILE", 64 * 1024**2)
     def test_many_small_files_batched(self):
         self.music.unlink()
         folder = self.fake.path("S24", "/sdcard/Music/album")
@@ -114,7 +134,7 @@ class TestSource(unittest.TestCase):
             (folder / f"{i:03} song's name.mp3").write_bytes(os.urandom(1000 + i))
         r = self.backup()
         self.assertEqual(r["files"], 150)
-        self.assertLessEqual(len(self.fake.reads), 4)  # 150 files in a few reads, not 150
+        self.assertLessEqual(len(self.fake.reads), 3)  # 150 files in a few pulls, not 150
         root, m = inspect_backup(r["backup"])
         self.assertEqual(len(m["files"]), 150)
 

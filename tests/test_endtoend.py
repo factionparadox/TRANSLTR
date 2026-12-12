@@ -13,6 +13,7 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fakephone import FakePhones, available
 from engine import USBADB, MigrationError, prepare, execute, default_pair
@@ -56,6 +57,11 @@ class EndToEnd(unittest.TestCase):
         self.phones.add(FP6, "Fairphone", "FP6", "FP6")
         self.adb = USBADB(str(self.phones.adb))
         self.adb.REQUIRE_INTERVAL = 0  # check the connection on every step, like a slow user
+        # Photo-sized files go in batches; the 9 MiB video takes the chunked, resumable path.
+        for module in ("source_backup", "resume"):
+            small = patch(module + ".BATCH_FILE", 8 * MB)
+            small.start()
+            self.addCleanup(small.stop)
         self.backups = self.base / "vault"
         self.backups.mkdir()
         s = self.phones.sdcard(S24)
@@ -132,7 +138,7 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(result["newly_copied"], len(self.expected))
         self.assertEqual(self.migrated(), self.expected)  # contents and dates
         self.assertSourceUntouched()
-        self.assertFalse([p for p in self.phones.sdcard(FP6).rglob(".migration-*")])
+        self.assertFalse([p for p in self.phones.sdcard(FP6).rglob(".[mt][ir]*")])
 
     def test_cable_pulled_on_source(self):
         # A disconnect at many different points of the backup, each recovered automatically.
@@ -151,7 +157,7 @@ class EndToEnd(unittest.TestCase):
                     self.setUp()
                     result = self.migrate(fault=(FP6, nth, mode))
                     self.assertEqual(self.migrated(), self.expected)
-                    self.assertFalse([p for p in self.phones.sdcard(FP6).rglob(".migration-*")])
+                    self.assertFalse([p for p in self.phones.sdcard(FP6).rglob(".[mt][ir]*")])
                     self.assertEqual(result["files"], len(self.expected))
 
     def test_no_auto_recovery_then_manual_resume(self):
@@ -165,32 +171,27 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(self.migrated(), self.expected)
 
     def test_destination_tampered_between_runs(self):
-        with self.assertRaises(MigrationError):
-            self.migrate(recover=False, fault=(FP6, 17, "before"))
-        self.phones.set(FP6, connected=True, return_after=None)
-        done = [p for p in self.phones.sdcard(FP6).rglob("*") if p.is_file() and not p.name.startswith(".")]
-        self.assertTrue(done)
+        result = self.migrate()
+        done = [p for p in self.phones.sdcard(FP6).rglob("*") if p.is_file()]
         done[0].write_bytes(b"edited on the phone")
-        backup = next(self.backups.glob("Android-migration-*"))
+        backup = Path(result["backup"])
         with self.assertRaisesRegex(MigrationError, "conflicts; not overwritten"):
-            resume_restore(self.adb, FP6, backup, next(backup.glob("resume-*.json")))
+            resume_restore(self.adb, FP6, backup, result["journal"])
         self.assertEqual(done[0].read_bytes(), b"edited on the phone")
 
     def test_photo_taken_during_backup_is_reported(self):
         messages = []
-        devices = self.adb.discover()
-        self.assertTrue(devices)
-        original = self.adb.binary_output
+        original = self.adb.run
 
-        def output(serial, script, timeout=90):
-            data = original(serial, script, timeout)
-            if "cat " in script:  # first file read: the user takes a photo
+        def run(*args, **kwargs):
+            out = original(*args, **kwargs)
+            if args[0] == "pull":  # first file copy: the user takes a photo
                 new = self.phones.sdcard(S24) / "DCIM/Camera/new.jpg"
                 if not new.exists():
                     new.write_bytes(b"new photo")
-            return data
+            return out
 
-        self.adb.binary_output = output
+        self.adb.run = run
         result = source_backup(
             self.adb, S24, self.backups, ["DCIM", "Music", "Documents"], report=messages.append
         )
@@ -198,14 +199,14 @@ class EndToEnd(unittest.TestCase):
         self.assertTrue(any("appeared on the phone after indexing" in m for m in messages))
 
     def test_file_changed_during_backup_is_refused(self):
-        original = self.adb.binary_output
+        original = self.adb.run
 
-        def output(serial, script, timeout=90):
-            if "cat " in script:
+        def run(*args, **kwargs):
+            if args[0] == "pull":  # the file changes after indexing, before copying
                 (self.phones.sdcard(S24) / "Documents/notes/deep/a.txt").write_bytes(b"HELLO")
-            return original(serial, script, timeout)
+            return original(*args, **kwargs)
 
-        self.adb.binary_output = output
+        self.adb.run = run
         with self.assertRaisesRegex(MigrationError, "changed since initial snapshot"):
             source_backup(self.adb, S24, self.backups, ["DCIM", "Music", "Documents"])
 

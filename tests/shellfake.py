@@ -10,6 +10,7 @@ their quoting, exit codes and file handling are tested for real.
 import re
 import shlex
 import unittest
+from pathlib import Path
 
 from engine import MigrationError, USBADB
 from fakephone import FakePhones, available
@@ -55,6 +56,40 @@ class ShellFake(ExportFake):
     def script(self, s, text, timeout=600):
         self.require(s)
         return self.real.script(s, text, timeout)
+
+    def run(self, *args, serial=None, timeout=12):
+        if args[0] not in ("pull", "push"):
+            return super().run(*args, serial=serial, timeout=timeout)
+        self.require(serial)
+        if args[0] == "pull":
+            self.reads.append(("pull", 0, len(args) - 2))
+            if self.fail_at == len(self.reads):
+                self._cut(serial, args, timeout)
+            return self.real.run(*args, serial=serial, timeout=timeout)
+        self.writes.append((serial, *args))
+        self.pushes += 1
+        files = [Path(a) for a in args[1:-1]]
+        size = sum(f.stat().st_size for f in files)
+        if self.fail_second and self.pushes == 2:
+            self.sent.append(size // 2)
+            self._cut(serial, args, timeout)
+        self.sent.append(size)
+        out = self.real.run(*args, serial=serial, timeout=timeout)
+        if self.corrupt:
+            folder = self.path(serial, args[-1].rstrip("/"))
+            for f in files:
+                (folder / f.name).write_bytes(b"bad")
+        return out
+
+    def _cut(self, serial, args, timeout):
+        """Pull the cable half-way through a batched pull or push, then plug it back in."""
+        self.phones.set(serial, fail_at=self.phones.get(serial)["calls"] + 1, fail_mode="midway")
+        try:
+            self.real.run(*args, serial=serial, timeout=timeout)
+        except MigrationError:
+            pass
+        self.phones.set(serial, connected=True, return_after=None)
+        self._fail("cable")
 
     def binary_output(self, s, script, timeout=90):
         self.require(s)

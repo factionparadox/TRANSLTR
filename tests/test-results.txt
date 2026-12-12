@@ -12,8 +12,9 @@ test_wrong_prefix_refused (test_chunks.ChunkTests.test_wrong_prefix_refused) ...
 test_zero_length (test_chunks.ChunkTests.test_zero_length) ... ok
 test_append_quoting (test_chunks.ScriptTests.test_append_quoting) ... ok
 test_append_symlink_refusal (test_chunks.ScriptTests.test_append_symlink_refusal) ... ok
+test_batches (test_chunks.ScriptTests.test_batches) ... ok
+test_finalise_publishes_with_date_and_never_overwrites (test_chunks.ScriptTests.test_finalise_publishes_with_date_and_never_overwrites) ... ok
 test_finalise_refuses_bad_hash (test_chunks.ScriptTests.test_finalise_refuses_bad_hash) ... ok
-test_put_small_and_no_overwrite (test_chunks.ScriptTests.test_put_small_and_no_overwrite) ... ok
 test_calls (test_companion_format.CompanionFormatTests.test_calls) ... ok
 test_contacts (test_companion_format.CompanionFormatTests.test_contacts) ... ok
 test_event (test_companion_format.CompanionFormatTests.test_event) ... ok
@@ -81,8 +82,8 @@ test_unsafe_archive (test_message_archive.TestMessageArchive.test_unsafe_archive
 test_existing_backup_refused (test_migrate.MigrationTests.test_existing_backup_refused) ... ok
 test_roundtrip_and_missing (test_migrate.MigrationTests.test_roundtrip_and_missing) ... Backing up Music
 Backup complete: 1 files. Absent folders: ['DCIM']
-Restoring into NEW directory /sdcard/Download/Migration-5da4a739f004 (no existing media overwritten)
-Verified 1 files by SHA-256 read-back. Destination: /sdcard/Download/Migration-5da4a739f004
+Restoring into NEW directory /sdcard/Download/Migration-1017a30d5c87 (no existing media overwritten)
+Verified 1 files by SHA-256 read-back. Destination: /sdcard/Download/Migration-1017a30d5c87
 ok
 test_same_device (test_migrate.MigrationTests.test_same_device) ... Backing up Music
 Backup complete: 1 files. Absent folders: []
@@ -102,15 +103,18 @@ test_source_auto (test_reconnect.ReconnectTests.test_source_auto) ... ok
 test_timeout (test_reconnect.ReconnectTests.test_timeout) ... ok
 test_wait_for_same_phone (test_reconnect.ReconnectTests.test_wait_for_same_phone) ... ok
 test_wrong_identity (test_reconnect.ReconnectTests.test_wrong_identity) ... ok
+test_batch_interrupted_then_resumed (test_resume.TestResume.test_batch_interrupted_then_resumed) ... ok
 test_date_restored (test_resume.TestResume.test_date_restored) ... ok
 test_existing_folder_never_reused (test_resume.TestResume.test_existing_folder_never_reused) ... ok
 test_hash_failure (test_resume.TestResume.test_hash_failure) ... ok
 test_link_in_destination_refused (test_resume.TestResume.test_link_in_destination_refused) ... ok
 test_manifest_changed (test_resume.TestResume.test_manifest_changed) ... ok
+test_one_push_for_small_files (test_resume.TestResume.test_one_push_for_small_files) ... ok
 test_path (test_resume.TestResume.test_path) ... ok
 test_rehash_conflict (test_resume.TestResume.test_rehash_conflict) ... ok
 test_restart_skips_verified (test_resume.TestResume.test_restart_skips_verified) ... ok
 test_same_device (test_resume.TestResume.test_same_device) ... ok
+test_batch_pull_interrupted_then_resumed (test_source_backup.TestSource.test_batch_pull_interrupted_then_resumed) ... ok
 test_caches_and_trash_skipped (test_source_backup.TestSource.test_caches_and_trash_skipped) ... ok
 test_cancel (test_source_backup.TestSource.test_cancel) ... ok
 test_changed_source (test_source_backup.TestSource.test_changed_source) ... ok
@@ -146,8 +150,9 @@ test_create_write_close_reopen (test_vault_real.RealVault.test_create_write_clos
 test_guard_refuses_outside_paths (test_vault_real.RealVault.test_guard_refuses_outside_paths) ... ok
 test_migration_into_vault (test_vault_real.RealVault.test_migration_into_vault) ... ok
 test_wrong_passphrase (test_vault_real.RealVault.test_wrong_passphrase) ... ok
+test_create_then_unlock (test_vault_real.StartUp.test_create_then_unlock) ... ok
 
 ----------------------------------------------------------------------
-Ran 140 tests in 206.395s
+Ran 145 tests in 555.281s
 
 OK
