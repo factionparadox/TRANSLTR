@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.1
+
+- Fix: TRANSLTR could start and disappear without a word. The main window now opens first and the vault question appears on top of it; closing that question says so in the terminal instead of vanishing.
+- Every start, exit and unexpected error is written to `~/.local/state/transltr/transltr.log`, so nothing is lost if the terminal closes.
+
+
 ## 0.13.0
 
 - The window is now GTK 4 instead of Tk, in dark mode by default, with the same layout: Phones, What to move, Transfer, and a footer with Apps, Contacts and messages, the Leaving Google checklist and Advanced.
