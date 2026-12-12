@@ -1,3 +1,5 @@
+v0.8 executed tests (desktop simulated devices, no actual Android provider testing)
+
 test_free_space_remaining (test_chunks.ChunkTests.test_free_space_remaining) ... ok
 test_mid_chunk_disconnect (test_chunks.ChunkTests.test_mid_chunk_disconnect) ... ok
 test_multiple_chunks_and_progress (test_chunks.ChunkTests.test_multiple_chunks_and_progress) ... ok
@@ -35,18 +37,56 @@ test_recover_after_failure (test_extensions.ExtensionsTest.test_recover_after_fa
 test_recover_rejects_corruption (test_extensions.ExtensionsTest.test_recover_rejects_corruption) ... ok
 test_recover_rejects_source (test_extensions.ExtensionsTest.test_recover_rejects_source) ... ok
 test_unlisted_app (test_extensions.ExtensionsTest.test_unlisted_app) ... ok
+test_fixture_is_exclusive (test_hardware_check.HardwareTests.test_fixture_is_exclusive) ... ok
+test_probe_refuses_ambiguous (test_hardware_check.HardwareTests.test_probe_refuses_ambiguous) ... ok
+test_probe_selects_pair (test_hardware_check.HardwareTests.test_probe_selects_pair) ... ok
 test_colliding_directory_refused (test_layout.LayoutTests.test_colliding_directory_refused) ... ok
 test_corruption_report_never_claims_verified (test_layout.LayoutTests.test_corruption_report_never_claims_verified) ... ok
 test_duplicate_imports_are_separate (test_layout.LayoutTests.test_duplicate_imports_are_separate) ... ok
 test_invalid_layout_rejected_before_writes (test_layout.LayoutTests.test_invalid_layout_rejected_before_writes) ... ok
 test_recovery_standard_layout (test_layout.LayoutTests.test_recovery_standard_layout) ... ok
 test_standard_layout_and_existing_files (test_layout.LayoutTests.test_standard_layout_and_existing_files) ... ok
+test_comparison_preserves_multiplicity (test_message_archive.TestMessageArchive.test_comparison_preserves_multiplicity) ... ok
+test_corrupt_binary (test_message_archive.TestMessageArchive.test_corrupt_binary) ... ok
+test_different_provider_id_attachment_name (test_message_archive.TestMessageArchive.test_different_provider_id_attachment_name) ... ok
+test_missing_attachment (test_message_archive.TestMessageArchive.test_missing_attachment) ... ok
+test_missing_metadata (test_message_archive.TestMessageArchive.test_missing_metadata) ... ok
+test_native_archive (test_message_archive.TestMessageArchive.test_native_archive) ... ok
+test_native_handoff (test_message_archive.TestMessageArchive.test_native_handoff) ... ok
+test_unreferenced_strict (test_message_archive.TestMessageArchive.test_unreferenced_strict) ... ok
+test_unsafe_archive (test_message_archive.TestMessageArchive.test_unsafe_archive) ... ok
 test_existing_backup_refused (test_migrate.MigrationTests.test_existing_backup_refused) ... ok
-test_roundtrip_and_missing (test_migrate.MigrationTests.test_roundtrip_and_missing) ... Backing up Music
+test_roundtrip_and_missing (test_migrate.MigrationTests.test_roundtrip_and_missing) ... [
+  {
+    "manufacturer": "Samsung",
+    "model": "S24",
+    "state": "ready",
+    "transport": "USB",
+    "detail": ""
+  }
+]
+[
+  {
+    "manufacturer": "Samsung",
+    "model": "S24",
+    "state": "ready",
+    "transport": "USB",
+    "detail": ""
+  },
+  {
+    "manufacturer": "Fairphone",
+    "model": "FP6",
+    "state": "ready",
+    "transport": "USB",
+    "detail": ""
+  }
+]
+PASS: two distinct USB Android devices are ready. This is not a transfer test.
+Backing up Music
 Backup complete: 1 files. Absent folders: ['DCIM']
-Restoring into NEW directory /sdcard/Download/Migration-21aad12257cc (no existing media overwritten)
+Restoring into NEW directory /sdcard/Download/Migration-b4f07a073320 (no existing media overwritten)
 ok
-test_same_device (test_migrate.MigrationTests.test_same_device) ... Verified 1 files by SHA-256 read-back. Destination: /sdcard/Download/Migration-21aad12257cc
+test_same_device (test_migrate.MigrationTests.test_same_device) ... Verified 1 files by SHA-256 read-back. Destination: /sdcard/Download/Migration-b4f07a073320
 Backing up Music
 ok
 test_serial_dispatch (test_migrate.MigrationTests.test_serial_dispatch) ... ok
@@ -83,24 +123,29 @@ test_space (test_structured.TestStructured.test_space) ... ok
 test_transfer (test_structured.TestStructured.test_transfer) ... ok
 
 ----------------------------------------------------------------------
-Ran 76 tests in 0.506s
+Ran 88 tests in 0.543s
 
 OK
 Backup complete: 1 files. Absent folders: []
-== gui_smoke.py ==
-GUI smoke test passed: auto-detection, selections, preflight, confirmation and verified copy (simulated hardware).
-== gui_extensions_smoke.py ==
-GUI extension smoke test passed: app list, explicit selection, installation, backup recovery, progress (simulated hardware).
-== gui_resume_smoke.py ==
-GUI resume smoke test passed: new restore and reuse of verified files (simulated hardware).
-== gui_structured_smoke.py ==
-GUI structured smoke test passed: discovery, explicit file selection, verified export, import-pending status (simulated hardware).
-== gui_chunked_smoke.py ==
+
+--- gui_chunked_smoke.py
 GUI default chunked smoke test passed: backup, multi-chunk transfer, verified destination (simulated phones).
-== gui_source_resume_smoke.py ==
+--- gui_extensions_smoke.py
+GUI extension smoke test passed: app list, explicit selection, installation, backup recovery, progress (simulated hardware).
+--- gui_messages_smoke.py
+GUI message handoff and local pre/post comparison passed (synthetic archives and simulated phones).
+--- gui_resume_smoke.py
+GUI resume smoke test passed: new restore and reuse of verified files (simulated hardware).
+--- gui_smoke.py
+GUI smoke test passed: auto-detection, selections, preflight, confirmation and verified copy (simulated hardware).
+--- gui_source_resume_smoke.py
 GUI source recovery smoke test passed: source disconnect, journal selection, byte-offset resume and verified destination (simulated phones).
-== Companion syntax ==
+--- gui_structured_smoke.py
+GUI structured smoke test passed: discovery, explicit file selection, verified export, import-pending status (simulated hardware).
+
 Java syntax parse passed (no Android type-check or APK build). 
-== Companion build check ==
+
 Android SDK platform 35 is missing. Set ANDROID_HOME to a valid SDK directory.
-Build check exit: 2
+
+NOT PASSED: ADB is not installed or not on PATH. Install Android platform-tools.
+SDK host probe: curl reported Could not resolve host: dl.google.com.

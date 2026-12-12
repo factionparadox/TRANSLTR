@@ -5,6 +5,7 @@ from pathlib import Path
 import hashlib, json, shutil, tempfile, uuid, zipfile
 from engine import MigrationError
 from migrate import save_json
+from message_archive import inspect_messages
 
 @dataclass(frozen=True)
 class Adapter:
@@ -24,6 +25,7 @@ ADAPTERS = {
     'companion_contacts': Adapter('Companion preview — basic contact JSON', ('.json',), 'Requires a separately built and tested companion APK (source in companion/). Export basic contacts to local Download; retain a full VCF backup.', 'Open the companion on the destination, choose Import basic contacts locally, select the copied JSON, and approve the import. Provider acceptance is not yet hardware verified; check actual records.', 'https://developer.android.com/identity/providers/contacts-provider'),
     'companion_calendar': Adapter('Companion preview — simple event JSON', ('.json',), 'Requires a separately built and tested companion APK (source in companion/). Export simple events to local Download; retain a full ICS backup.', 'Open the companion on the destination, choose Import into a local calendar and select the copied JSON. Requires exactly one writable local calendar. Verify events afterwards.', 'https://developer.android.com/identity/providers/calendar-provider'),
     'companion_calls': Adapter('Companion preview — basic call history JSON', ('.json',), 'Requires a separately built and tested companion APK. Export basic calls to local Download. Call-log permissions may be unavailable; keep the SMS I/E export.', 'Open the companion on Fairphone, select Import basic call history and approve the file. Read-back counts cover basic fields only; no voicemail or SIM metadata.', 'https://developer.android.com/reference/android/provider/CallLog.Calls'),
+    'companion_messages': Adapter('Companion preview — SMS/MMS ZIP', ('.zip',), 'Requires a compiled and tested companion. Grant read SMS permission, export SMS/MMS to local Download. Keep a separate upstream SMS I/E backup; this exporter may fail on unsupported provider rows.', 'Use SMS Import / Export on Fairphone to import the verified ZIP and explicitly approve its temporary default SMS role. Native exporter interoperability is untested; test synthetic data first. Restore preferred SMS app after import.', 'https://github.com/tmo1/sms-ie'),
 }
 
 BASE='/sdcard/Download/'
@@ -95,22 +97,15 @@ def validate(key,path):
         except (UnicodeError, ValueError) as e: raise MigrationError('Invalid call log JSON.') from e
         if not isinstance(data,list) or any(not isinstance(x,dict) for x in data): raise MigrationError('Expected a JSON array of call records.')
         return {'structure':'JSON array checked','records':len(data)}
-    if key in ('messages','catima'):
+    if key in ('messages','companion_messages'):
+        result,_=inspect_messages(path,strict=key=='companion_messages')
+        return dict(result,structure='ZIP metadata, referenced MMS attachment hashes and CRC checked; Android import pending')
+    if key=='catima':
         if not zipfile.is_zipfile(path): raise MigrationError('Expected a ZIP export.')
         with zipfile.ZipFile(path) as z:
             infos=z.infolist()
             if not infos: raise MigrationError('ZIP contains no entries.')
-            if key=='catima': return {'structure':'ZIP directory checked; contents and password not verified'}
-            entries=[i for i in infos if i.filename=='messages.ndjson']
-            if len(entries)!=1 or entries[0].flag_bits&1: raise MigrationError('Expected one unencrypted messages.ndjson in the SMS I/E v2 ZIP.')
-            n=0
-            try:
-                with z.open(entries[0]) as f:
-                    for line in f:
-                        if not isinstance(json.loads(line),dict): raise ValueError('not an object')
-                        n+=1
-            except (ValueError, UnicodeError, zipfile.BadZipFile, RuntimeError) as e: raise MigrationError('Invalid message NDJSON.') from e
-            return {'structure':'NDJSON records checked; MMS attachments not semantically verified','records':n}
+            return {'structure':'ZIP directory checked; contents and password not verified'}
     return {'structure':'Opaque app backup; file integrity only'}
 
 def transfer_export(adb,source,target,key,name,parent,report=lambda s:None,progress=lambda n,t:None,stop=lambda:False):

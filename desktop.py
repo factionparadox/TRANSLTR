@@ -10,6 +10,7 @@ from extensions import packages, transfer_apps, recover
 from structured import ADAPTERS, list_exports, transfer_export
 from resume import resume_restore
 from source_backup import source_backup
+from message_archive import compare_messages
 
 HELP='''Prepare both phones (normal Android, not recovery or fastboot):
 S24: Settings → About phone → Software information → tap Build number 7 times. Settings → Developer options → USB debugging. If blocked, temporarily disable Auto Blocker in Security and privacy.
@@ -22,7 +23,7 @@ def gib(n): return f'{n/1024**3:.2f} GiB'
 class App:
     def __init__(self,root,adb=None):
         self.root=root; self.adb=adb or USBADB(); self.q=queue.Queue(); self.busy=False; self.scanning=False; self.devices=[]; self.labels={}; self.plan=None; self.stop=threading.Event(); self.initialized=False
-        root.title('Android migration · Desktop prototype v0.7'); root.geometry('1050x790'); root.minsize(790,660)
+        root.title('Android migration · Desktop prototype v0.8'); root.geometry('1050x790'); root.minsize(790,660)
         root.protocol('WM_DELETE_WINDOW',self.close)
         style=ttk.Style(root); style.configure('Title.TLabel',font=('TkDefaultFont',17,'bold')); style.configure('Section.TLabel',font=('TkDefaultFont',11,'bold'))
         shell=ttk.Frame(root,padding=14); shell.pack(fill='both',expand=True)
@@ -181,7 +182,7 @@ class App:
         if self.busy or self.scanning:return
         a,b=self.labels.get(self.source.get()),self.labels.get(self.target.get())
         if not a or not b or a==b:messagebox.showerror('Select phones','Choose two different ready devices.',parent=self.root);return
-        w=tk.Toplevel(self.root); w.title('Personal data and app backups'); w.geometry('720x420'); w.transient(self.root); w.grab_set()
+        w=tk.Toplevel(self.root); w.title('Personal data and app backups'); w.geometry('760x500'); w.transient(self.root); w.grab_set()
         ttk.Label(w,text='Export on the source first, then copy and verify the backup over USB. Import on the destination yourself. No database is changed by the desktop app.',wraplength=680).pack(padx=12,pady=10,anchor='w')
         keys=list(ADAPTERS)
         combo=ttk.Combobox(w,values=[ADAPTERS[k].label for k in keys],state='readonly',width=48);combo.pack(anchor='w',padx=12)
@@ -199,7 +200,20 @@ class App:
                 except Exception as e:self.q.put(('error',str(e)))
             threading.Thread(target=job,daemon=True).start()
         ttk.Button(w,text='Find exports in source Download',command=find).pack(anchor='w',padx=12,pady=6)
+        ttk.Button(w,text='Compare pre/post-import SMS/MMS backups',command=lambda:self.compare_message_dialog(w)).pack(anchor='w',padx=12,pady=6)
         ttk.Button(w,text='WhatsApp migration instructions',command=lambda:messagebox.showinfo('WhatsApp — separate migration','Use WhatsApp’s built-in Android-to-Android chat transfer on the old phone and scan the QR code on the new phone. Follow WhatsApp’s setup and permission prompts. This desktop app does not read or restore WhatsApp databases. Keep the old phone intact until chats and media are checked.\n\nhttps://faq.whatsapp.com/209942271778103/',parent=w)).pack(anchor='w',padx=12)
+    def compare_message_dialog(self,w):
+        before=filedialog.askopenfilename(parent=w,title='Choose source message archive',filetypes=[('ZIP archives','*.zip')])
+        if not before:return
+        after=filedialog.askopenfilename(parent=w,title='Choose freshly exported destination message archive',filetypes=[('ZIP archives','*.zip')])
+        if not after:return
+        if Path(before).resolve()==Path(after).resolve():
+            messagebox.showerror('Choose distinct backups','Select a fresh export from the destination, not the original backup.',parent=w);return
+        w.destroy();self.set_busy(True);self.summary.set('Comparing local message archives…')
+        def job():
+            try:self.q.put(('messagecompare',compare_messages(before,after)))
+            except Exception as e:self.q.put(('error',str(e)))
+        threading.Thread(target=job,daemon=True).start()
     def choose_export(self,a,b,key,names):
         self.set_busy(False)
         if not names:messagebox.showinfo('No matching exports','No matching files in the source internal Download folder. Finish the export on the phone, then try again.',parent=self.root);return
@@ -272,6 +286,8 @@ class App:
                     self.set_busy(False);self.invalidate();self.transfer_status.set('Source backup verified.');self.summary.set(f'Verified {value["files"]} source files. Use Resumable file restore to copy to destination.');self.logline('Local backup: '+value['backup']);self.root.after(100,self.scan)
                 elif kind=='resumedone':
                     self.set_busy(False);self.transfer_status.set('Verification complete.');self.invalidate();self.summary.set(f'Verified {value["files"]} files; {value["reused"]} reused; {value["newly_copied"]} copied.');self.logline('Resume journal: '+value['journal']);self.root.after(100,self.scan)
+                elif kind=='messagecompare':
+                    self.set_busy(False);self.invalidate();self.summary.set(f'Message comparison: {value["matching"]} matching, {value["missing"]} missing, {value["additional"]} additional. Selected fields only.');self.logline(value['scope']);self.root.after(100,self.scan)
                 elif kind=='exportdone':
                     self.set_busy(False);self.invalidate();self.summary.set('Export file verified. Import on the destination is still pending.');self.logline('Destination: '+value['destination']);self.logline('Local backup: '+value['backup']);self.logline(ADAPTERS[value['adapter']].restore);self.root.after(100,self.scan)
                 elif kind=='appdone':

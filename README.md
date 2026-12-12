@@ -1,6 +1,22 @@
-# Android migration — desktop prototype v0.7
+# Android migration — desktop prototype v0.8
 
 An unnamed, independent GPL-3.0-or-later project. This is a real Linux desktop program, not a mock-up. It is **not hardware-tested** and is not a complete phone-cloning product. It uses Python's standard library and Tk, plus Android platform-tools ADB. No microSD card, root, bootloader change, Google account, cloud service or companion app is required for the shared-file feature.
+
+## New in v0.8: messaging and hardware validation
+
+- `companion/` now contains an experimental **read-only** native SMS/MMS export path using the Telephony provider. It requests READ_SMS only for this operation and does not request the default SMS role, send messages or insert/delete messages. It streams MMS binary data into a ZIP in private cache before publishing through the local document picker. It targets the documented SMS Import / Export v2 ZIP format, but neither interoperability nor provider coverage is tested on Android. It can fail on unsupported rows (e.g. incomplete MMS reports), restricted permissions, missing attachments or insufficient free cache space. RCS is not supported. Keep an independent upstream backup.
+- `Personal data & app backups…` includes **Companion preview — SMS/MMS ZIP**. The verified archive is copied through the existing protected workflow. Use the established SMS Import / Export application on the Fairphone for the actual provider import. This is intentional: a default SMS app is responsible for incoming SMS/MMS delivery, and this preview does not implement that responsibility. Restore the normal messaging app after import. No native provider writes for SMS/MMS are claimed.
+- `message_archive.py` checks ZIP member names, duplicates, encryption flags, referenced attachments, CRC and SHA-256, without extracting the archive. Native preview exports are checked more strictly; the upstream workflow accepts records with missing comparison fields but reports them as uncomparable. Missing referenced binary data fails validation. Files in the archive may still be semantically incomplete; verification is not evidence of full provider coverage.
+- **Compare pre/post-import SMS/MMS backups** compares two distinct local ZIP files. Export again from the destination after importing, then select the original and the new export. It compares multisets of selected fields (SMS address/body/date/type; MMS date/box/subject/addresses and part MIME/text/binary hash), not raw provider IDs, filenames or full metadata. It reports matching, missing and additional records without showing message contents. This is not proof of provider import completeness: normalisation may affect results and the comparison covers only selected fields, ignoring part ordering, read/unread state, SIM information and RCS. No automatic changes occur.
+- `hardware_check.py` is a separate opt-in physical test runner. Default execution only probes readiness and USB identity. No physical phone tests have been executed. Neither ADB nor the Android SDK/Gradle is installed in this development environment. The SDK download host could not be resolved. Java source has only been syntax-parsed, not Android-type-checked or compiled.
+
+### Physical USB smoke test (synthetic data only)
+
+Connect the two phones following the instructions below. With ADB installed, run `python3 hardware_check.py` to check both are ready. Then run `python3 hardware_check.py --make-fixture /path/to/private/local/directory` (existing directory). Manually copy the resulting `migration-hardware-fixture.bin` to the Samsung internal Download folder. Run `python3 hardware_check.py --exercise`. This reads only that known fixture on the source, checks byte ranges and hashes, asks for explicit confirmation, writes a unique test directory on the Fairphone, stops after one chunk and resumes. The destination test file and source fixture are retained. This tests a deliberate stop, not a real cable disconnect. It does not access messages, install apps or move valuable files. Follow `HARDWARE-TESTS.md` for the remaining validation matrix.
+
+### Android build
+
+See `companion/README.md` for build commands and requirements. `companion/check-build.sh` checks an installed API 35 SDK and compatible Gradle and invokes an offline debug build. No APK is included. Native messaging export, contacts, calendar and call-log operations must be compiled and tested before use on valuable data.
 
 ## Run
 
@@ -65,7 +81,7 @@ The interface reports the current file, confirmed bytes, aggregate restore progr
 
 The `companion/` directory is a separate Gradle Android application project. No compiled APK is included: the development environment has a JDK but not an Android SDK or Gradle, and SDK/Gradle downloads were unavailable. The Java source was syntax-parsed with the JDK, but it has not been Android-type-checked, built, installed or provider-tested. **Do not rely on this preview for a real migration.** The desktop adapters for its JSON format are implemented and tested with simulated exports; they do not launch or operate the companion automatically.
 
-The companion requests only the contact/calendar/call-log permissions needed for the selected operation, uses Android's Storage Access Framework, and declares no internet permission. Its current code exports/imports basic names, phone numbers, emails, simple non-recurring calendar events, and basic call-log entries. It requires explicit file selection and import confirmation on the phone. It attempts local contacts and requires exactly one writable local calendar; it skips exact basic matches and does not intentionally edit existing records. Unsupported contact data and complex events are omitted; preserve full VCF and ICS exports. Calendar grouping, reminders, attendees, recurrence, contact photos and other metadata are not preserved. v0.7 adds provider read-back code for each newly inserted basic record, but it has not been executed against Android. The established SMS/MMS and call-log workflows remain available as separate guided exports. Native SMS/MMS handling is not implemented.
+The companion requests only the contact/calendar/call-log permissions needed for the selected operation, uses Android's Storage Access Framework, and declares no internet permission. Its current code exports/imports basic names, phone numbers, emails, simple non-recurring calendar events, and basic call-log entries. It requires explicit file selection and import confirmation on the phone. It attempts local contacts and requires exactly one writable local calendar; it skips exact basic matches and does not intentionally edit existing records. Unsupported contact data and complex events are omitted; preserve full VCF and ICS exports. Calendar grouping, reminders, attendees, recurrence, contact photos and other metadata are not preserved. v0.7 adds provider read-back code for each newly inserted basic record, but it has not been executed against Android. The established SMS/MMS and call-log workflows remain available as separate guided exports. Native SMS/MMS export source has been added in v0.8; provider imports still use the upstream messaging companion.
 
 See `companion/README.md` for build requirements and the test plan. Continue using the established VCF/ICS and messaging-app export workflows for real data until this preview is built and validated.
 
@@ -86,7 +102,7 @@ Companion source now includes basic call-history export/import with a desktop JS
 - **Added in v0.7:** source-side byte-offset recovery, source checksum validation, source chunk telemetry, source recovery GUI, native call-log source preview and provider read-back source code.
 - **Not implemented or not validated:** truly continuous raw USB telemetry, unattended reconnect, direct folder merging, full provider round-trip validation, compiled native companion APK, native SMS/MMS integration; native call-log source is uncompiled, human-readable app names, unattended app-specific settings or WhatsApp/banking/2FA/private application data migration.
 - Android's app sandbox prevents a universal private app-data migration on stock modern Android. No claim of a complete clone is made.
-- The legacy `migrate.py` is retained from v0.1 for its shared hash functions and regression tests; the supported v0.7 entry point is `desktop.py`.
+- The legacy `migrate.py` is retained from v0.1 for its shared hash functions and regression tests; the supported v0.8 entry point is `desktop.py`.
 
 ## Tests
 
@@ -99,6 +115,7 @@ python3 gui_structured_smoke.py
 python3 gui_resume_smoke.py
 python3 gui_chunked_smoke.py
 python3 gui_source_resume_smoke.py
+python3 gui_messages_smoke.py
 ```
 
 See `test-results.txt` for the executed results. Unit tests simulate phones with local directories; GUI smoke tests run the real Tk interface using the same simulated devices. No real ADB binary or physical phones were available in the development environment. No real device permissions, cable behaviour, Android vendor policy, or file sync semantics have been validated. First real test should use one small, replaceable folder (e.g. Music with a few tracks), not a full migration.
