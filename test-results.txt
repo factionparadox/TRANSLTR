@@ -19,12 +19,18 @@ test_recover_after_failure (test_extensions.ExtensionsTest.test_recover_after_fa
 test_recover_rejects_corruption (test_extensions.ExtensionsTest.test_recover_rejects_corruption) ... ok
 test_recover_rejects_source (test_extensions.ExtensionsTest.test_recover_rejects_source) ... ok
 test_unlisted_app (test_extensions.ExtensionsTest.test_unlisted_app) ... ok
+test_colliding_directory_refused (test_layout.LayoutTests.test_colliding_directory_refused) ... ok
+test_corruption_report_never_claims_verified (test_layout.LayoutTests.test_corruption_report_never_claims_verified) ... ok
+test_duplicate_imports_are_separate (test_layout.LayoutTests.test_duplicate_imports_are_separate) ... ok
+test_invalid_layout_rejected_before_writes (test_layout.LayoutTests.test_invalid_layout_rejected_before_writes) ... ok
+test_recovery_standard_layout (test_layout.LayoutTests.test_recovery_standard_layout) ... ok
+test_standard_layout_and_existing_files (test_layout.LayoutTests.test_standard_layout_and_existing_files) ... ok
 test_existing_backup_refused (test_migrate.MigrationTests.test_existing_backup_refused) ... ok
 test_roundtrip_and_missing (test_migrate.MigrationTests.test_roundtrip_and_missing) ... Backing up Music
 Backup complete: 1 files. Absent folders: ['DCIM']
-Restoring into NEW directory /sdcard/Download/Migration-c4e622c632a1 (no existing media overwritten)
+Restoring into NEW directory /sdcard/Download/Migration-18963a7a0160 (no existing media overwritten)
 ok
-test_same_device (test_migrate.MigrationTests.test_same_device) ... Verified 1 files by SHA-256 read-back. Destination: /sdcard/Download/Migration-c4e622c632a1
+test_same_device (test_migrate.MigrationTests.test_same_device) ... Verified 1 files by SHA-256 read-back. Destination: /sdcard/Download/Migration-18963a7a0160
 Backing up Music
 ok
 test_serial_dispatch (test_migrate.MigrationTests.test_serial_dispatch) ... ok
@@ -33,7 +39,7 @@ Backing up Music
 ok
 
 ----------------------------------------------------------------------
-Ran 26 tests in 0.063s
+Ran 32 tests in 0.095s
 
 OK
 Backup complete: 1 files. Absent folders: []

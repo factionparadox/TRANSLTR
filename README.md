@@ -1,4 +1,4 @@
-# Android migration — desktop prototype v0.3
+# Android migration — desktop prototype v0.4
 
 An unnamed, independent GPL-3.0-or-later project. This is a real Linux desktop program, not a mock-up. It is **not hardware-tested** and is not a complete phone-cloning product. It uses Python's standard library and Tk, plus Android platform-tools ADB. No microSD card, root, bootloader change, Google account, cloud service or companion app is required for the shared-file feature.
 
@@ -24,7 +24,7 @@ The graphical application automatically refreshes the device list. You do not en
 
 Select desired shared folders and an existing **local** backup directory (prefer a private/encrypted filesystem; the backup itself is not encrypted). Click **Check readiness & space**. Estimates use Android `du -sk` and `df -k`; host capacity includes a second read-back of the largest selected folder, plus a small margin. Actual byte totals are checked again before destination writes. Estimates do not guarantee sufficient capacity; copying can fail if free space changes or accounting differs.
 
-Click **Begin verified transfer**, read the direction confirmation, then approve. Each device command is explicitly addressed to its detected serial. The software copies selected directories into a new private host backup directory, creates SHA-256 hashes and a third-party application inventory, then copies each directory to a unique `Download/Migration-…` folder on the Fairphone. It pulls each destination directory back and compares all file lengths and SHA-256 values to the local backup. This verifies the destination against the backup, **not** against a frozen snapshot or independently hashed original source. Avoid modifying source files during migration. Empty folders are not counted as verified files. Existing destination media are not merged or overwritten; use your file manager to move the verified folders to their usual locations as desired. A media library may need rescanning afterwards.
+Click **Begin verified transfer**, read the direction confirmation, then approve. Each device command is explicitly addressed to its detected serial. The software copies selected directories into a new private host backup directory, creates SHA-256 hashes and a third-party application inventory, then copies each directory using the selected destination layout (see v0.4 below). It pulls each destination directory back and compares all file lengths and SHA-256 values to the local backup. This verifies the destination against the backup, **not** against a frozen snapshot or independently hashed original source. Avoid modifying source files during migration. Empty folders are not counted as verified files. Existing destination media are not merged or overwritten. The default layout places imports inside standard Android folders, in separate subdirectories. A media library may need rescanning afterwards.
 
 No source deletion, no device wipe, no root, no bootloader commands, no automatic APK installation during media transfer, no network pairing. The GUI never requests Google credentials. It uses an existing local ADB server if present; the app itself initiates no network connections to external services. The local backup persists after completion or failure. `manifest.json`, `inventory.json` and `result.json` document the copy. Logs may contain sensitive file paths. The backup root is mode 0700 on a filesystem supporting Unix permissions. Do not choose a cloud-synchronised directory.
 
@@ -36,15 +36,19 @@ Select two ready phones, choose an existing local backup directory, then click *
 
 ## New in v0.3: recovery from a complete backup
 
-Select a ready destination phone (source is not required for this operation), then click **Restore verified backup…** and choose the local `Android-migration-…` directory containing `manifest.json` and `files/`. The program checks the manifest, folder structure, file hashes, destination identity and capacity before attempting the copy. It refuses the original source serial. Each retry uses a new destination folder; prior incomplete output remains untouched. It records verified folders and the attempt outcome in a separate `recovery-….json` report. This restarts the destination copy from the local backup; it does NOT resume a file or incomplete source backup, or skip folders copied during an earlier attempt. There must be enough space for a fresh attempt. Do not delete any partial copy until you have independently verified the data.
+Select a ready destination phone (source is not required for this operation), then click **Restore verified backup…** and choose the local `Android-migration-…` directory containing `manifest.json` and `files/`. The program checks the manifest, folder structure, file hashes, destination identity and capacity before attempting the copy. It refuses the original source serial. Each retry uses new destination directories in the selected layout; prior incomplete output remains untouched. It records verified folders and the attempt outcome in a separate `recovery-….json` report. This restarts the destination copy from the local backup; it does NOT resume a file or incomplete source backup, or skip folders copied during an earlier attempt. There must be enough space for a fresh attempt. Do not delete any partial copy until you have independently verified the data.
 
+
+## New in v0.4: destination placement
+
+Choose the layout in section 3 of the GUI, before preflight or recovery. The default **Standard Android folders** puts each selected folder into a new subdirectory of the matching Android folder, for example `/sdcard/Music/Migration-<id>/Music/album/song.flac`. The repeated folder name is deliberate: the program creates a new exclusive destination directory first, then uses ADB directory copying to preserve the complete source tree. **Single Download import folder** preserves the old behaviour. Each import uses a fresh identifier, and an existing directory with that identifier causes an error instead of being reused. This is conflict avoidance, not in-place merge/deduplication. Do not modify destination import folders while transferring. Android media indexing may require a scan or app refresh; indexing itself is not verified. Both layouts work for complete backups and recovery, and reports now record exact per-folder destination paths and which folders passed verification. Failed and partial directories are retained; no deletion is performed.
 
 ## Scope and remaining work
 
 - **Implemented:** automatic serial discovery, authorisation/connection states, Android boot and primary-user probes, shared storage access checks, device selection, unique direction confirmation, storage estimates, local shared-file backup, application package-name inventory, staged destination copy, read-back checksums, operation log, cooperative stop, folder-level byte progress, explicit APK selection and installation, recovery from a complete validated backup.
-- **Not implemented:** automatic placement into normal media folders with conflict resolution, live per-file byte progress, byte-level resume, human-readable application names, contacts, calendars, SMS, MMS, call history, app-specific settings migration, WhatsApp, banking, 2FA or private application data. The Android SMS Import / Export project is a possible independent companion, not integrated into this build. Its code is not bundled here.
+- **Not implemented:** direct merging of file trees with per-file conflict resolution, live per-file byte progress, byte-level resume, human-readable application names, contacts, calendars, SMS, MMS, call history, app-specific settings migration, WhatsApp, banking, 2FA or private application data. The Android SMS Import / Export project is a possible independent companion, not integrated into this build. Its code is not bundled here.
 - Android's app sandbox prevents a universal private app-data migration on stock modern Android. No claim of a complete clone is made.
-- The legacy `migrate.py` is retained from v0.1 for its shared hash functions and regression tests; the supported v0.3 entry point is `desktop.py`.
+- The legacy `migrate.py` is retained from v0.1 for its shared hash functions and regression tests; the supported v0.4 entry point is `desktop.py`.
 
 ## Tests
 
@@ -59,6 +63,7 @@ See `test-results.txt` for the executed results. Unit tests simulate phones with
 
 ## Technical references
 
+- Android shared media directories: https://developer.android.com/training/data-storage/shared/media
 - Android ADB documentation: https://developer.android.com/tools/adb
 - AOSP upstream ADB manual (devices -l, -s, pull/push, install-multiple): https://android.googlesource.com/platform/packages/modules/adb/+/HEAD/docs/user/adb.1.md
 - AOSP Package Manager implementation (`-R`): https://android.googlesource.com/platform/frameworks/base/+/6953b903c2457a26cd1288691261a2b02ac70a46/services/core/java/com/android/server/pm/PackageManagerShellCommand.java

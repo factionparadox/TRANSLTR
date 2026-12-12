@@ -31,7 +31,11 @@ with tempfile.TemporaryDirectory() as t:
     with patch('desktop.messagebox.askyesno',return_value=True):app.start()
     wait(root,lambda:not app.busy and 'Verified 1 files' in app.summary.get())
     backup=next(Path(t).glob('Android-migration-*')); wait(root,lambda:not app.scanning)
+    app.layout.set('staged'); app.invalidate()
     with patch('desktop.filedialog.askdirectory',return_value=str(backup)),patch('desktop.messagebox.askyesno',return_value=True): app.restore_backup()
     wait(root,lambda:not app.busy and bool(list(backup.glob('recovery-*.json'))))
+    import json
+    report=json.loads(next(backup.glob('recovery-*.json')).read_text())
+    assert report['destinations']['Music'].startswith('/sdcard/Download/Migration-')
     assert float(app.progress['value'])==100;root.destroy()
     print('GUI extension smoke test passed: app list, explicit selection, installation, backup recovery, progress (simulated hardware).')

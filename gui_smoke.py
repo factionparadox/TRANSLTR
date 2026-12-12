@@ -21,6 +21,9 @@ with tempfile.TemporaryDirectory() as t:
     assert str(app.go['state'])=='normal'
     with patch('desktop.messagebox.askyesno',return_value=True):app.start()
     wait(root,lambda: not app.busy and 'Verified 1 files' in app.summary.get())
-    assert list(Path(t).glob('Android-migration-*/result.json'))
+    import json
+    report=json.loads(next(Path(t).glob('Android-migration-*/result.json')).read_text())
+    assert report['destinations']['Music'].startswith('/sdcard/Music/Migration-')
+    assert set(report['verified_folders'])=={'Music','Download'}
     root.destroy()
     print('GUI smoke test passed: auto-detection, selections, preflight, confirmation and verified copy (simulated hardware).')

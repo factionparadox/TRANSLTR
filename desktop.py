@@ -19,7 +19,7 @@ def gib(n): return f'{n/1024**3:.2f} GiB'
 class App:
     def __init__(self,root,adb=None):
         self.root=root; self.adb=adb or USBADB(); self.q=queue.Queue(); self.busy=False; self.scanning=False; self.devices=[]; self.labels={}; self.plan=None; self.stop=threading.Event(); self.initialized=False
-        root.title('Android migration · Desktop prototype v0.3'); root.geometry('1050x790'); root.minsize(790,660)
+        root.title('Android migration · Desktop prototype v0.4'); root.geometry('1050x790'); root.minsize(790,660)
         root.protocol('WM_DELETE_WINDOW',self.close)
         style=ttk.Style(root); style.configure('Title.TLabel',font=('TkDefaultFont',17,'bold')); style.configure('Section.TLabel',font=('TkDefaultFont',11,'bold'))
         shell=ttk.Frame(root,padding=14); shell.pack(fill='both',expand=True)
@@ -47,12 +47,16 @@ class App:
         self.parent=tk.StringVar(value=str(Path.home())); ttk.Label(data,text='Computer backup folder:').grid(row=3,column=0,sticky='w',pady=5)
         self.entry=ttk.Entry(data,textvariable=self.parent); self.entry.grid(row=3,column=1,columnspan=2,sticky='ew',padx=5); data.columnconfigure(2,weight=1)
         self.browse=ttk.Button(data,text='Browse…',command=self.browse_dir); self.browse.grid(row=3,column=3,sticky='e'); self.parent.trace_add('write',lambda *a:self.invalidate())
-        ttk.Label(data,text='Shared media and selected APKs supported. Messages, contacts and private app data are not migrated.').grid(row=4,column=0,columnspan=4,sticky='w')
+        self.layout=tk.StringVar(value='media')
+        self.layouts=[]
+        for i,(label,value) in enumerate((('Standard Android folders (new import subfolders)','media'),('Single Download import folder','staged'))):
+            w=ttk.Radiobutton(data,text=label,value=value,variable=self.layout,command=self.invalidate); w.grid(row=4,column=i*2,columnspan=2,sticky='w'); self.layouts.append(w)
+        ttk.Label(data,text='Shared media and selected APKs supported. Messages, contacts and private app data are not migrated.').grid(row=5,column=0,columnspan=4,sticky='w')
         run=ttk.LabelFrame(shell,text='4   Check and transfer',padding=8); run.pack(fill='both',expand=True,pady=(8,0))
         controls=ttk.Frame(run); controls.pack(fill='x'); self.pre=ttk.Button(controls,text='Check readiness & space',command=self.preflight); self.pre.pack(side='left'); self.go=ttk.Button(controls,text='Begin verified transfer',command=self.start,state='disabled'); self.go.pack(side='left',padx=8); self.cancel=ttk.Button(controls,text='Stop after current operation',command=self.request_stop,state='disabled'); self.cancel.pack(side='left')
         extra=ttk.Frame(run); extra.pack(fill='x',pady=(5,0)); self.apps=ttk.Button(extra,text='Select and migrate apps…',command=self.list_apps); self.apps.pack(side='left'); self.recovery=ttk.Button(extra,text='Restore verified backup…',command=self.restore_backup); self.recovery.pack(side='left',padx=8)
         self.progress=ttk.Progressbar(run,mode='determinate',maximum=100); self.progress.pack(fill='x',pady=6)
-        self.summary=tk.StringVar(value='Select two ready devices. Destination files will be placed in a NEW Download/Migration-… folder.'); ttk.Label(run,textvariable=self.summary,wraplength=960).pack(anchor='w',fill='x')
+        self.summary=tk.StringVar(value='Select two ready devices. Destination files will be placed in new import subfolders.'); ttk.Label(run,textvariable=self.summary,wraplength=960).pack(anchor='w',fill='x')
         logframe=ttk.Frame(run); logframe.pack(fill='both',expand=True,pady=(5,0)); self.log=tk.Text(logframe,height=5,wrap='word',state='disabled'); self.log.pack(side='left',fill='both',expand=True); scroll=ttk.Scrollbar(logframe,command=self.log.yview); scroll.pack(side='right',fill='y'); self.log.configure(yscrollcommand=scroll.set)
         self.root.after(100,self.poll); self.root.after(50,self.scan)
     def logline(self,s):
@@ -64,7 +68,7 @@ class App:
             if d: self.device_detail.set(f'{d.label} | {d.transport} | Android {d.android or "unknown"} | {d.detail}')
     def invalidate(self):
         self.plan=None; self.go.configure(state='disabled')
-        if not self.busy:self.summary.set('Run readiness & space check before transfer. Destination: a new Download/Migration-… folder.')
+        if not self.busy:self.summary.set('Run readiness & space check before transfer. Existing destination files are kept.')
     def browse_dir(self):
         p=filedialog.askdirectory(initialdir=self.parent.get(),parent=self.root)
         if p:self.parent.set(p)
@@ -94,7 +98,7 @@ class App:
         self.pre.configure(state='normal' if len(self.labels)>=2 else 'disabled')
     def set_busy(self,value):
         self.busy=value
-        for w in self.checks+[self.entry,self.browse,self.pre,self.refresh,self.apps,self.recovery]:w.configure(state='disabled' if value else 'normal')
+        for w in self.checks+self.layouts+[self.entry,self.browse,self.pre,self.refresh,self.apps,self.recovery]:w.configure(state='disabled' if value else 'normal')
         for w in (self.src,self.dst):w.configure(state='disabled' if value else 'readonly')
         self.go.configure(state='disabled'); self.cancel.configure(state='disabled')
         if value:self.progress.configure(value=0)
@@ -111,10 +115,11 @@ class App:
     def start(self):
         p=self.plan
         if not p or self.busy or self.scanning:return
-        if not messagebox.askyesno('Confirm direction',f'FROM {p.source.label} [{p.source.serial}]\nTO {p.target.label} [{p.target.serial}]\n\nCopy {gib(p.size)} (estimate) into a new folder. Source files will not be deleted. Keep both phones attached. Proceed?',parent=self.root):return
+        layout=self.layout.get(); location='new subfolders inside standard Android folders' if layout=='media' else 'one new Download folder'
+        if not messagebox.askyesno('Confirm direction',f'FROM {p.source.label} [{p.source.serial}]\nTO {p.target.label} [{p.target.serial}]\n\nCopy {gib(p.size)} (estimate) into {location}. Source files will not be deleted. Keep both phones attached. Proceed?',parent=self.root):return
         self.set_busy(True); self.stop.clear(); self.cancel.configure(state='normal'); self.summary.set('Transferring — completed bytes across backup, copy and read-back; updates at folder boundaries.')
         def job():
-            try:self.q.put(('complete',execute(self.adb,p,lambda s:self.q.put(('log',s)),self.stop.is_set,lambda n,t:self.q.put(('progress',(n,t))))))
+            try:self.q.put(('complete',execute(self.adb,p,lambda s:self.q.put(('log',s)),self.stop.is_set,lambda n,t:self.q.put(('progress',(n,t))),layout=layout)))
             except Exception as e:self.q.put(('error',str(e)))
         threading.Thread(target=job,daemon=True).start()
     def list_apps(self):
@@ -152,10 +157,11 @@ class App:
         if not b:messagebox.showerror('Select destination','Select a ready destination phone.',parent=self.root);return
         path=filedialog.askdirectory(parent=self.root,title='Choose complete Android-migration backup',initialdir=self.parent.get())
         if not path:return
-        if not messagebox.askyesno('Confirm recovery',f'Restore verified backup to {b}? A NEW destination folder is created. Prior partial copies remain untouched.',parent=self.root):return
+        layout=self.layout.get(); location='new subfolders inside standard Android folders' if layout=='media' else 'one new Download folder'
+        if not messagebox.askyesno('Confirm recovery',f'Restore verified backup to {b}? Restore into {location}. Prior partial copies remain untouched.',parent=self.root):return
         self.invalidate();self.set_busy(True);self.stop.clear();self.cancel.configure(state='normal')
         def job():
-            try:self.q.put(('complete',recover(self.adb,b,path,lambda x:self.q.put(('log',x)),lambda n,t:self.q.put(('progress',(n,t))),self.stop.is_set)))
+            try:self.q.put(('complete',recover(self.adb,b,path,lambda x:self.q.put(('log',x)),lambda n,t:self.q.put(('progress',(n,t))),self.stop.is_set,layout=layout)))
             except Exception as e:self.q.put(('error',str(e)))
         threading.Thread(target=job,daemon=True).start()
     def request_stop(self):

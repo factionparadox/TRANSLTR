@@ -2,7 +2,7 @@
 """Selective APK migration and verified-backup recovery; no private data extraction."""
 import json, re, shutil, tempfile, uuid
 from pathlib import Path, PurePosixPath
-from engine import MigrationError, FOLDERS
+from engine import MigrationError, FOLDERS, destination_layout
 from migrate import tree_hash, save_json
 
 PKG = re.compile(r'[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+\Z')
@@ -68,33 +68,37 @@ def inspect_backup(root):
     if not hashes or tree_hash(data)!=hashes: raise MigrationError('Backup integrity check failed; destination untouched.')
     return root,manifest
 
-def recover(adb, target, root, report=lambda s:None, progress=lambda n,t:None, stop=lambda:False):
+def recover(adb, target, root, report=lambda s:None, progress=lambda n,t:None, stop=lambda:False, layout='staged'):
     root,manifest=inspect_backup(root)
     if target==manifest['source']: raise MigrationError('Refusing to restore onto original source.')
     rows=[d for d in adb.discover() if d.serial==target and d.ready]
     if len(rows)!=1: raise MigrationError('Destination not ready.')
     hashes=manifest['files']; folders=manifest['folders']; size=sum(x['bytes'] for x in hashes.values()); largest=max(sum(x['bytes'] for k,x in hashes.items() if k.startswith(f+'/')) for f in folders)
     if adb.free(target)<size+16*1024**2 or shutil.disk_usage(root).free<largest+16*1024**2: raise MigrationError('Insufficient free space for recovery.')
-    remote='/sdcard/Download/Migration-'+uuid.uuid4().hex[:12]
+    remote=None; destinations={}
     attempt=root/('recovery-'+uuid.uuid4().hex[:12]+'.json'); completed=[]
     def check():
         if stop(): raise MigrationError('Recovery stopped; existing files retained.')
         adb.require(target)
     try:
-        check(); adb.shell(target,'mkdir','-p','/sdcard/Download'); adb.shell(target,'mkdir',remote)
+        destination_layout(adb,target,folders,layout,check,destinations)
+        remote=(next(iter(destinations.values())).rsplit('/',1)[0] if layout=='staged' else 'Standard Android folders')
+        save_json(attempt,{'status':'incomplete','destination':remote,'destinations':destinations,'verified_folders':completed})
         progress(0,2*size)
         done=0
         for f in folders:
             check(); report('Restoring '+f); expected={k[len(f)+1:]:v for k,v in hashes.items() if k.startswith(f+'/')}; n=sum(x['bytes'] for x in expected.values())
-            adb.run('push',str(root/'files'/f),remote+'/',serial=target,timeout=None); done+=n; progress(done,2*size)
+            adb.run('push',str(root/'files'/f),destinations[f].rsplit('/',1)[0]+'/',serial=target,timeout=None); done+=n; progress(done,2*size)
             check(); report('Verifying '+f)
             with tempfile.TemporaryDirectory(prefix='verify-',dir=root) as tmp:
-                local=Path(tmp)/f; adb.run('pull',remote+'/'+f,str(local),serial=target,timeout=None)
+                local=Path(tmp)/f; adb.run('pull',destinations[f],str(local),serial=target,timeout=None)
                 if tree_hash(local)!=expected: raise MigrationError('Verification failed for '+f)
             done+=n; completed.append(f); progress(done,2*size)
-            save_json(attempt,{'status':'incomplete','destination':remote,'verified_folders':completed})
-        result={'status':'verified','backup':str(root),'destination':remote,'files':len(hashes),'bytes':size,'verified_folders':completed}
-        save_json(attempt,result); return result
+            save_json(attempt,{'status':'incomplete','destination':remote,'destinations':destinations,'verified_folders':completed})
+        result={'status':'verified','backup':str(root),'destination':remote,'destinations':destinations,'files':len(hashes),'bytes':size,'verified_folders':completed}
+        save_json(attempt,result)
+        for f,path in destinations.items(): report(f'{f}: {path}')
+        return result
     except Exception as e:
-        save_json(attempt,{'status':'incomplete','destination':remote,'verified_folders':completed,'error':str(e)})
+        save_json(attempt,{'status':'incomplete','destination':remote,'destinations':destinations,'verified_folders':completed,'error':str(e)})
         raise MigrationError(f'{e}\nBackup retained: {root}\nAttempt destination: {remote}') from e

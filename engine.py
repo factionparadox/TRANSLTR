@@ -140,7 +140,30 @@ def prepare(adb,source,target,folders,parent):
     if plan.target_free<plan.target_needed: raise MigrationError('Insufficient destination phone storage.')
     return plan
 
-def execute(adb,plan,report=lambda s:None,stop=lambda:False,progress=lambda n,t:None):
+def destination_layout(adb,target,folders,layout,checkpoint,paths=None):
+    """Allocate fresh directories; never reuse an existing migration folder."""
+    if layout not in ('staged','media'): raise MigrationError('Invalid destination layout.')
+    token='Migration-'+uuid.uuid4().hex[:12]
+    paths={} if paths is None else paths
+    if layout=='staged':
+        checkpoint()
+        base='/sdcard/Download/'+token
+        adb.shell(target,'mkdir','-p','/sdcard/Download')
+        adb.shell(target,'mkdir',base)
+        for folder in folders: paths[folder]=base+'/'+folder
+    else:
+        for folder in folders:
+            checkpoint()
+            if folder not in FOLDERS: raise MigrationError('Unknown media folder.')
+            parent='/sdcard/'+folder
+            base=parent+'/'+token
+            adb.shell(target,'mkdir','-p',parent)
+            # mkdir without -p fails on collision; no existing directory is reused.
+            adb.shell(target,'mkdir',base)
+            paths[folder]=base+'/'+folder
+    return paths
+
+def execute(adb,plan,report=lambda s:None,stop=lambda:False,progress=lambda n,t:None,layout='staged'):
     source,target=plan.source.serial,plan.target.serial
     def checkpoint():
         if stop(): raise MigrationError('Stopped between operations. Existing backup and any copied files are retained.')
@@ -151,7 +174,7 @@ def execute(adb,plan,report=lambda s:None,stop=lambda:False,progress=lambda n,t:
     root=plan.parent/('Android-migration-'+uuid.uuid4().hex[:12]); root.mkdir(mode=0o700)
     data=root/'files'; data.mkdir(mode=0o700)
     report(f'Backup: {root}'); progress(0,3*max(plan.size,1)); copied=0
-    remote=None
+    remote=None; destinations={}; verified=[]
     try:
         checkpoint()
         save_json(root/'inventory.json',{'source':source,'model':a.model,'packages':adb.inventory(source)})
@@ -168,25 +191,27 @@ def execute(adb,plan,report=lambda s:None,stop=lambda:False,progress=lambda n,t:
         checkpoint(); done=actual; progress(done,3*max(actual,1))
         if not hashes: raise MigrationError('Selected folders contain no files; backup retained.')
         if adb.free(target)<actual+16*1024**2 or shutil.disk_usage(root).free<largest+16*1024**2: raise MigrationError('Insufficient free space after actual backup; no phone files written.')
-        remote='/sdcard/Download/Migration-'+uuid.uuid4().hex[:12]
-        adb.shell(target,'mkdir','-p','/sdcard/Download')
-        adb.shell(target,'mkdir',remote)
+        destination_layout(adb,target,plan.folders,layout,checkpoint,destinations)
+        remote=(next(iter(destinations.values())).rsplit('/',1)[0] if layout=='staged' else 'Standard Android folders')
+        save_json(root/'result.json',{'status':'incomplete','destination':remote,'destinations':destinations,'verified_folders':verified})
         for i,f in enumerate(plan.folders,1):
             checkpoint(); report(f'Copy {i}/{len(plan.folders)}: {f}')
-            adb.run('push',str(data/f),remote+'/',serial=target,timeout=None)
+            adb.run('push',str(data/f),destinations[f].rsplit('/',1)[0]+'/',serial=target,timeout=None)
             n=sum(x['bytes'] for k,x in hashes.items() if k.startswith(f+'/')); done+=n; progress(done,3*actual)
             checkpoint(); report(f'Verify {i}/{len(plan.folders)}: {f} (read back + SHA-256)')
             with tempfile.TemporaryDirectory(prefix='verify-',dir=root) as tmp:
                 local=Path(tmp)/f
-                adb.run('pull',remote+'/'+f,str(local),serial=target,timeout=None)
+                adb.run('pull',destinations[f],str(local),serial=target,timeout=None)
                 expected={k[len(f)+1:]:v for k,v in hashes.items() if k.startswith(f+'/')}
                 if tree_hash(local)!=expected: raise MigrationError(f'Verification failed for {f}.')
-            done+=n; progress(done,3*actual)
-        result={'status':'verified','backup':str(root),'destination':remote,'files':len(hashes),'bytes':actual,'missing':list(plan.missing)}
+            done+=n; verified.append(f); progress(done,3*actual)
+            save_json(root/'result.json',{'status':'incomplete','destination':remote,'destinations':destinations,'verified_folders':verified})
+        result={'status':'verified','backup':str(root),'destination':remote,'files':len(hashes),'bytes':actual,'missing':list(plan.missing),'destinations':destinations,'verified_folders':verified}
         save_json(root/'result.json',result); report(f'Verified {len(hashes)} files. Destination: {remote}')
+        for f,path in destinations.items(): report(f'{f}: {path}')
         return result
     except Exception as e:
-        save_json(root/'result.json',{'status':'incomplete','error':str(e),'destination':remote})
+        save_json(root/'result.json',{'status':'incomplete','error':str(e),'destination':remote,'destinations':destinations,'verified_folders':verified})
         raise MigrationError(f'{e}\nBackup retained: {root}\nDestination: {remote or "No destination folder created"}') from e
 
 def default_pair(devices):
