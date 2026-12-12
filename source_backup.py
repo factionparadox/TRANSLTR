@@ -16,7 +16,7 @@ import uuid
 from pathlib import Path, PurePosixPath
 
 from chunks import BATCH_FILE, CHUNK, HASH, MARGIN, batches, prefix_hash, remote_prefix_hash, transfer_timeout
-from engine import FOLDERS, MigrationError
+from engine import MigrationError, check_folder, inside, normalise
 from migrate import save_json, tree_hash
 from resume import safe_relative
 
@@ -36,8 +36,7 @@ def skipped(name):
 def list_files(adb, serial, folders):
     result = []
     for folder in folders:
-        if folder not in FOLDERS:
-            raise MigrationError("Unsupported folder.")
+        check_folder(folder)
         base = "/sdcard/" + folder
         q = shlex.quote(base)
         # Refuse symlink roots; find does not follow symlinks by default.
@@ -66,6 +65,37 @@ def list_files(adb, serial, folders):
     if len(set(result)) != len(result):
         raise MigrationError("Duplicate source file paths.")
     return sorted(result)
+
+
+def phone_folders(adb, serial, parent=""):
+    """Folders directly inside /sdcard/<parent>, with sizes in bytes (None if unknown). Read-only.
+
+    Android/ and hidden folders are left out: they hold app internals and caches.
+    """
+    base = "/sdcard/" + check_folder(parent) if parent else "/sdcard"
+    q = shlex.quote(base)
+    raw = adb.binary_output(
+        serial,
+        f"[ -d {q} ] && [ ! -L {q} ] || exit 81; find {q} -mindepth 1 -maxdepth 1 -type d -print0",
+        timeout=60,
+    )
+    names = []
+    for item in raw.split(b"\0")[:-1]:
+        try:
+            rel = item.decode("utf-8").removeprefix("/sdcard/")
+            check_folder(rel)
+        except (UnicodeError, MigrationError):
+            continue
+        if not PurePosixPath(rel).name.startswith("."):
+            names.append(rel)
+    names.sort(key=str.casefold)
+    if not names:
+        return []
+    script = "\n".join(f"du -sk {shlex.quote('/sdcard/' + n)} 2>/dev/null | cut -f1" for n in names) + "\n"
+    out = adb.script(serial, script, timeout=900).splitlines()
+    if len(out) != len(names):
+        out = [""] * len(names)
+    return [(n, int(x) * 1024 if x.isdecimal() else None) for n, x in zip(names, out)]
 
 
 def index_script(names):
@@ -194,7 +224,8 @@ def source_backup(
         if not root.is_dir():
             raise MigrationError("Backup directory not found.")
     else:
-        if not folders or not set(folders) <= set(FOLDERS):
+        folders = normalise(folders)
+        if not folders:
             raise MigrationError("Select supported folders.")
         root = Path(parent).resolve() / ("Android-migration-" + uuid.uuid4().hex[:12])
         root.mkdir(mode=0o700)
@@ -222,7 +253,7 @@ def source_backup(
                 or state.get("source") != source
                 or state.get("identity") != identity
                 or not folders
-                or not set(folders) <= set(FOLDERS)
+                or normalise(folders) != folders
             ):
                 raise MigrationError("Backup journal does not match source phone.")
         else:
@@ -244,9 +275,9 @@ def source_backup(
                 save_json(journal, state)
             records = state["files"]
             for name, info in records.items():
-                p = safe_relative(name)
+                safe_relative(name)
                 if (
-                    p.parts[0] not in folders
+                    not inside(name, folders)
                     or type(info.get("bytes")) is not int
                     or info["bytes"] < 0
                     or not isinstance(info.get("sha256"), str)
@@ -280,10 +311,12 @@ def _copy(adb, source, root, folders, missing, records, state, journal, check, r
     data.mkdir(exist_ok=True, mode=0o700)
     parts.mkdir(exist_ok=True, mode=0o700)
     for folder in folders:
-        d = data / folder
-        if d.is_symlink():
-            raise MigrationError("Unsafe local folder: " + folder)
-        d.mkdir(exist_ok=True, mode=0o700)
+        d = data
+        for part in folder.split("/"):
+            d = d / part
+            if d.is_symlink():
+                raise MigrationError("Unsafe local folder: " + folder)
+        d.mkdir(parents=True, exist_ok=True, mode=0o700)
     total = sum(x["bytes"] for x in records.values())
     done = sent = 0
     start = time.monotonic()

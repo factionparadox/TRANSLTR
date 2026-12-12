@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.15.0
+
+- **What to move** now lists the source phone's own folders with their sizes, and the total of what is ticked, instead of a fixed list of twelve. Folders outside the usual ones (a music collection, an app's export folder) can be chosen too, or left alone.
+- **Choose subfolders…** browses into any folder on the phone, so you can take only part of it, e.g. `DCIM/Camera` without `DCIM/Screenshots`. Ticking a subfolder unticks its parent.
+- `Android/` and hidden folders are never offered or accepted.
+- If a phone's folders cannot be read, the standard list is shown as before.
+
+
 ## 0.14.0
 
 - Files are restored to the same folders they were in on the old phone (`DCIM/Camera`, `Music`, `Download`…), not into new `Migration-<id>` subfolders, so galleries, music players, playlists and app backup folders find them where they expect.

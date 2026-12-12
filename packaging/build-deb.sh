@@ -1,14 +1,14 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-out=${1:-"$(pwd)/transltr_0.14.0-1_all.deb"}
+out=${1:-"$(pwd)/transltr_0.15.0-1_all.deb"}
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT HUP INT TERM
 sh packaging/install-tree.sh "$stage"
 install -d "$stage/DEBIAN"
 cat > "$stage/DEBIAN/control" <<CONTROL
 Package: transltr
-Version: 0.14.0-1
+Version: 0.15.0-1
 Section: utils
 Priority: optional
 Architecture: all

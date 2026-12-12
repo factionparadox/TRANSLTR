@@ -4,6 +4,8 @@ GUI default chunked smoke test passed: backup, multi-chunk transfer, verified de
 GUI end-to-end smoke passed: one-button transfer, cable pulled and recovered, stopped transfer continued, contents and dates verified.
 == tests/gui_extensions_smoke.py
 GUI extension smoke test passed: app list, explicit selection, installation, backup recovery, progress (simulated hardware).
+== tests/gui_folders_smoke.py
+GUI folders smoke passed: phone's own folders listed with sizes, custom folder and one subfolder chosen, music left alone.
 == tests/gui_messages_smoke.py
 GUI message handoff and local pre/post comparison passed (synthetic archives and simulated phones).
 == tests/gui_metadata_compare_smoke.py
@@ -16,6 +18,8 @@ GUI resume smoke test passed: new restore and reuse of verified files (simulated
 GUI smoke test passed: auto-detection, selections, preflight, confirmation and verified copy (simulated hardware).
 == tests/gui_source_resume_smoke.py
 GUI source recovery smoke test passed: source disconnect, journal selection, byte-offset resume and verified destination (simulated phones).
+== tests/gui_startup_smoke.py
+GUI start-up smoke passed: window before vault prompt, cancelled prompt explained and logged, locked until unlocked.
 == tests/gui_structured_smoke.py
 GUI structured smoke test passed: discovery, explicit file selection, verified export, import-pending status (simulated hardware).
 == tests/gui_vault_smoke.py

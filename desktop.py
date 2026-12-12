@@ -10,7 +10,7 @@ import queue
 import sys
 import threading
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 
 import gi
@@ -27,7 +27,7 @@ from extensions import packages, recover, transfer_apps  # noqa: E402
 from message_archive import compare_messages  # noqa: E402
 from reconnect import identity, journalled, phase_ready  # noqa: E402
 from resume import resume_restore  # noqa: E402
-from source_backup import source_backup  # noqa: E402
+from source_backup import phone_folders, source_backup  # noqa: E402
 from structured import ADAPTERS, list_exports, transfer_export  # noqa: E402
 from vault import Vault, VaultError  # noqa: E402
 
@@ -57,6 +57,7 @@ eSIM: if your mobile plan is an eSIM, ask your carrier how to move it before res
 
 
 NAMES = {"DCIM": "Camera (DCIM)", "Download": "Downloads"}
+DEFAULT_FOLDERS = ("DCIM", "Pictures", "Movies", "Music", "Documents", "Download", "Recordings")
 
 
 def gib(n):
@@ -348,7 +349,7 @@ class App:
         window.set_icon_name("transltr")
         window.connect("close-request", self.on_close)
         header = Gtk.HeaderBar()
-        header.set_title_widget(label("TRANSLTR · v0.14.0", "heading", wrap=False))
+        header.set_title_widget(label("TRANSLTR · v0.15.0", "heading", wrap=False))
         window.set_titlebar(header)
         self.help_button = button("How to connect", lambda: inform(self.window, "Phone preparation", HELP))
         header.pack_end(self.help_button)
@@ -411,16 +412,28 @@ class App:
 
         # 2  What to move
         data = section(page, "2   What to move")
-        grid = Gtk.Grid(column_spacing=18, row_spacing=4)
-        self.vars = {}
-        default = ("DCIM", "Pictures", "Movies", "Music", "Documents", "Download", "Recordings")
-        for i, f in enumerate(FOLDERS):
-            check = Gtk.CheckButton(label=NAMES.get(f, f), active=f in default)
-            check.connect("toggled", lambda *_: self.invalidate())
-            grid.attach(check, i % 4, i // 4, 1, 1)
-            self.vars[f] = check
-        self.checks = list(self.vars.values())
-        data.append(grid)
+        # The source phone's own folders, with sizes, once they have been read.
+        self.vars, self.sizes = {}, {}
+        self.folder_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        self.folder_list.add_css_class("boxed-list")
+        self.folder_list.connect(
+            "row-activated", lambda _l, row: row.check.set_active(not row.check.get_active())
+        )
+        folders = Gtk.ScrolledWindow(
+            min_content_height=150, max_content_height=230, propagate_natural_height=True
+        )
+        folders.set_child(self.folder_list)
+        data.append(folders)
+        row = Gtk.Box(spacing=8)
+        selected = label("", dim=True)
+        selected.set_hexpand(True)
+        self.selected = text_value(selected)
+        self.subfolders = button("Choose subfolders…", self.browse_phone)
+        row.append(selected)
+        row.append(self.subfolders)
+        data.append(row)
+        self.listed_for = None
+        self.phone_browser = None
         where = label("", dim=True)
         self.where = text_value(where)
         data.append(where)
@@ -522,6 +535,7 @@ class App:
         for w in (self.pre, self.source_resume, self.resume, self.recovery):
             tools.append(w)
         adv.append(tools)
+        self.show_folders([(f, None) for f in FOLDERS], standard=True)
         self.set_vault(vault)
         window.present()
         GLib.timeout_add(100, self.poll)
@@ -634,6 +648,164 @@ class App:
         self._updating = False
         self.remember_selection()
 
+    # ------------------------------------------------------------ folders
+
+    def folder_row(self, folder, size, active):
+        row = Gtk.ListBoxRow(activatable=True)
+        line = Gtk.Box(spacing=10, margin_top=3, margin_bottom=3, margin_start=6, margin_end=10)
+        row.check = Gtk.CheckButton(active=active)
+        row.check.connect("toggled", lambda *_: (self.invalidate(), self.show_selected()))
+        name = label(NAMES.get(folder, folder.replace("/", " › ")), wrap=False)
+        name.set_hexpand(True)
+        line.append(row.check)
+        line.append(name)
+        line.append(label(gib(size) if size is not None else "", dim=True, wrap=False))
+        row.set_child(line)
+        row.folder = folder
+        self.folder_list.append(row)
+        self.vars[folder] = row.check
+        self.sizes[folder] = size
+
+    def show_folders(self, listing, standard=False):
+        """Fill the list from the phone (or the standard folders before it has been read)."""
+        keep = {f for f, c in self.vars.items() if c.get_active()}
+        first = standard or not self.vars or self.sizes_unknown()
+        while (row := self.folder_list.get_row_at_index(0)) is not None:
+            self.folder_list.remove(row)
+        self.vars, self.sizes = {}, {}
+        names = [f for f, _ in listing]
+        for folder, size in listing:
+            self.folder_row(folder, size, folder in DEFAULT_FOLDERS if first else folder in keep)
+        # Subfolders chosen earlier stay listed and ticked.
+        for folder in sorted(keep - set(names)):
+            if "/" in folder:
+                self.folder_row(folder, None, True)
+        self.show_selected()
+        self.invalidate()
+
+    def sizes_unknown(self):
+        return all(v is None for v in self.sizes.values())
+
+    def show_selected(self):
+        chosen = [f for f, c in self.vars.items() if c.get_active()]
+        known = [self.sizes.get(f) for f in chosen]
+        if not chosen:
+            self.selected.set("Nothing ticked yet.")
+        elif None in known:
+            self.selected.set(f"{len(chosen)} folder(s) ticked.")
+        else:
+            self.selected.set(f"{len(chosen)} folder(s) ticked · about {gib(sum(known))}")
+
+    def list_phone_folders(self, serial):
+        """Read the source phone's folders and sizes in the background."""
+        self.listed_for = serial
+        self.selected.set("Reading the folders on the phone…")
+
+        def job():
+            try:
+                self.q.put(("folders", (serial, phone_folders(self.adb, serial))))
+            except Exception as e:  # a phone without a shell we can use: keep the standard list
+                self.q.put(("folders", (serial, None)))
+                self.q.put(("log", "Could not list the phone's folders: " + str(e).split("\n")[0]))
+
+        run_in_background(job)
+
+    def browse_phone(self):
+        """Browse into the source phone's folders and tick any of them."""
+        if not self.ready_for(self.browse_phone):
+            return
+        a = self.labels.get(self.source.get())
+        if not a:
+            error(self.window, "Choose the old phone", "Choose the phone to copy from first.")
+            return
+        win, box = _dialog(self.window, "Choose folders on the phone", 620)
+        win.set_default_size(620, 520)
+        state = {"path": ""}
+        top = Gtk.Box(spacing=8)
+        up = button("‹ Up", lambda: go(PurePosixPath(state["path"]).parent.as_posix()))
+        where = label("", "heading", wrap=False)
+        where.set_hexpand(True)
+        top.append(up)
+        top.append(where)
+        box.append(top)
+        box.append(
+            label(
+                "Tick a folder to copy all of it. Open a folder to choose only some of what is inside.",
+                dim=True,
+            )
+        )
+        listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        listbox.add_css_class("boxed-list")
+        scroller = Gtk.ScrolledWindow(vexpand=True)
+        scroller.set_child(listbox)
+        box.append(scroller)
+        done = button("Done", lambda: win.close(), "suggested-action")
+        done.set_halign(Gtk.Align.END)
+        box.append(done)
+
+        def tick(folder, size, active):
+            if active:  # choosing part of a folder means not all of it
+                for parent in PurePosixPath(folder).parents:
+                    if str(parent) in self.vars and self.vars[str(parent)].get_active():
+                        self.vars[str(parent)].set_active(False)
+            if folder in self.vars:
+                self.vars[folder].set_active(active)
+            elif active:
+                self.folder_row(folder, size, True)
+                self.show_selected()
+                self.invalidate()
+
+        def clear():
+            while (row := listbox.get_row_at_index(0)) is not None:
+                listbox.remove(row)
+
+        def fill(path, listing):
+            if path != state["path"] or self.phone_browser is None:
+                return
+            clear()
+            if listing is None:
+                listbox.append(label("Could not read this folder.", dim=True))
+                return
+            if not listing:
+                listbox.append(label("No folders inside.", dim=True))
+            for folder, size in listing:
+                row = Gtk.ListBoxRow()
+                line = Gtk.Box(spacing=10, margin_top=3, margin_bottom=3, margin_start=6, margin_end=6)
+                check = Gtk.CheckButton(active=folder in self.vars and self.vars[folder].get_active())
+                check.connect("toggled", lambda c, f=folder, n=size: tick(f, n, c.get_active()))
+                name = label(PurePosixPath(folder).name, wrap=False)
+                name.set_hexpand(True)
+                line.append(check)
+                line.append(name)
+                line.append(label(gib(size) if size is not None else "", dim=True, wrap=False))
+                line.append(button("Open ›", lambda f=folder: go(f)))
+                row.set_child(line)
+                row.folder, row.check = folder, check
+                listbox.append(row)
+            state["ready"] = True
+
+        def go(path):
+            path = "" if path in (".", "") else path
+            state.update(path=path, ready=False)
+            where.set_text("Phone storage" + (" › " + path.replace("/", " › ") if path else ""))
+            up.set_sensitive(bool(path))
+            clear()
+            listbox.append(label("Reading…", dim=True))
+
+            def job():
+                try:
+                    listing = phone_folders(self.adb, a, path)
+                except Exception:
+                    listing = None
+                GLib.idle_add(lambda: (fill(path, listing), False)[1])
+
+            run_in_background(job)
+
+        win.connect("close-request", lambda *_: (setattr(self, "phone_browser", None), False)[1])
+        self.phone_browser = SimpleNamespace(window=win, list=listbox, go=go, state=state)
+        win.present()
+        go("")
+
     # ------------------------------------------------------------ devices
 
     def scan(self):
@@ -653,6 +825,9 @@ class App:
     def remember_selection(self, *_):
         if self._updating:
             return
+        source = self.labels.get(self.source.get())
+        if source and source != self.listed_for and not self.busy:
+            self.list_phone_folders(source)
         self.remembered_pair = (
             self.labels.get(self.source.get()) or self.remembered_pair[0],
             self.labels.get(self.target.get()) or self.remembered_pair[1],
@@ -698,12 +873,16 @@ class App:
             self.status.set("Both phones ready. Check From and To, then press Transfer.")
         self.device_detail.set("\n".join(f"{d.label}: {d.detail}" for d in devices if not d.ready))
         self.pre.set_sensitive(ready >= 2 and not self.busy)
+        source = self.labels.get(self.source.get())
+        if source and source != self.listed_for and not self.busy:
+            self.list_phone_folders(source)
         self.invalidate()
 
     def set_busy(self, value):
         self.busy = value
         for w in (
-            self.checks
+            list(self.vars.values())
+            + [self.subfolders]
             + self.layouts
             + [
                 self.reconnect_check,
@@ -753,6 +932,10 @@ class App:
             self.auto_start = False
             return
         folders = [f for f, check in self.vars.items() if check.get_active()]
+        if not folders:
+            error(self.window, "Nothing ticked", "Tick at least one folder to copy.")
+            self.auto_start = False
+            return
         parent = self.checked_path(self.parent.get())
         if not parent:
             self.auto_start = False
@@ -1466,6 +1649,12 @@ class App:
             self.transfer_status.set(
                 f"{gib(value['bytes'])} of {gib(value['total'])} · {value['rate'] / 1024**2:.1f} MiB/s{left}"
             )
+        elif kind == "folders":
+            serial, listing = value
+            if serial == self.listed_for and listing is not None:
+                self.show_folders(listing)
+            elif serial == self.listed_for:
+                self.show_selected()
         elif kind == "phase":
             self.phase.set(value)
         elif kind == "notincluded":
@@ -1713,7 +1902,7 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     path = setup_logging()
-    say(f"TRANSLTR 0.14.0 starting. Log: {path}")
+    say(f"TRANSLTR 0.15.0 starting. Log: {path}")
     GLib.set_prgname("transltr")
     application = Gtk.Application(application_id=APP_ID, flags=Gio.ApplicationFlags.NON_UNIQUE)
     state = {}

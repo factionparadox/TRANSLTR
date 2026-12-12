@@ -2,9 +2,39 @@
 """Local USB migration engine. No root, network pairing, or destructive commands."""
 
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import os, re, shlex, shutil, subprocess, tempfile, time, uuid
 from migrate import FOLDERS, tree_hash, save_json
+
+
+def check_folder(folder):
+    """A folder on the phone's shared storage, relative to /sdcard.
+
+    Any ordinary folder may be chosen, at any depth, but never Android/ (app
+    internals), hidden top-level folders, or paths that climb out of /sdcard.
+    """
+    p = PurePosixPath(folder) if isinstance(folder, str) and folder else None
+    if (
+        p is None
+        or p.is_absolute()
+        or str(p) != folder
+        or any(x in (".", "..") for x in p.parts)
+        or any(ord(c) < 32 or ord(c) == 127 for c in folder)
+        or p.parts[0] == "Android"
+        or p.parts[0].startswith(".")
+    ):
+        raise MigrationError("Unsupported folder: " + repr(folder))
+    return folder
+
+
+def inside(name, folders):
+    return any(name.startswith(f + "/") for f in folders)
+
+
+def normalise(folders):
+    """Checked and de-duplicated, dropping folders already inside another chosen one."""
+    chosen = list(dict.fromkeys(check_folder(f) for f in folders))
+    return [f for f in chosen if not inside(f, [o for o in chosen if o != f])]
 
 
 class MigrationError(RuntimeError):
@@ -235,8 +265,7 @@ class USBADB:
         self._checked[serial] = now
 
     def folder_size(self, serial, folder):
-        if folder not in FOLDERS:
-            raise MigrationError("Unknown folder")
+        check_folder(folder)
         p = shlex.quote("/sdcard/" + folder)
         result = self.raw(
             serial,
@@ -287,8 +316,9 @@ class Plan:
 
 
 def prepare(adb, source, target, folders, parent):
-    if not folders or not set(folders) <= set(FOLDERS):
-        raise MigrationError("Select at least one supported folder.")
+    folders = normalise(folders)
+    if not folders:
+        raise MigrationError("Select at least one folder.")
     parent = Path(parent).expanduser().resolve()
     if not parent.is_dir():
         raise MigrationError("Choose an existing local backup directory.")
@@ -332,7 +362,9 @@ def destination_layout(adb, target, folders, layout, checkpoint, paths=None):
         for folder in folders:
             checkpoint()
             if folder not in FOLDERS:
-                raise MigrationError("Unknown media folder.")
+                raise MigrationError(
+                    "The folder-copy modes only work with the standard folders (Camera, Music…)."
+                )
             parent = "/sdcard/" + folder
             base = parent + "/" + token
             adb.shell(target, "mkdir", "-p", parent)
@@ -352,6 +384,8 @@ def execute(
     backup_only=False,
 ):
     source, target = plan.source.serial, plan.target.serial
+    if not set(plan.folders) <= set(FOLDERS):
+        raise MigrationError("The folder-copy modes only work with the standard folders (Camera, Music…).")
 
     def checkpoint():
         if stop():

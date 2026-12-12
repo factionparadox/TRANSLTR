@@ -3,7 +3,7 @@
 
 import json, re, shutil, tempfile, uuid
 from pathlib import Path, PurePosixPath
-from engine import MigrationError, FOLDERS, destination_layout
+from engine import MigrationError, destination_layout, inside, normalise
 from migrate import tree_hash, save_json
 
 PKG = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+\Z")
@@ -112,14 +112,20 @@ def inspect_backup(root):
         or not isinstance(folders, list)
         or not folders
         or len(folders) != len(set(folders))
-        or not set(folders) <= set(FOLDERS)
+        or not all(isinstance(f, str) for f in folders)
     ):
         raise MigrationError("Invalid backup manifest.")
+    try:
+        if normalise(folders) != folders or not all(inside(k, folders) for k in hashes):
+            raise MigrationError("Invalid backup manifest.")
+    except MigrationError as e:
+        raise MigrationError("Invalid backup manifest.") from e
+    tops = {f.split("/")[0] for f in folders}
     if (
         data.is_symlink()
         or not data.is_dir()
-        or any(p.is_symlink() or not p.is_dir() or p.name not in folders for p in data.iterdir())
-        or set(p.name for p in data.iterdir()) != set(folders)
+        or any(p.is_symlink() or not p.is_dir() or p.name not in tops for p in data.iterdir())
+        or set(p.name for p in data.iterdir()) != tops
     ):
         raise MigrationError("Unexpected backup structure.")
     if not hashes or tree_hash(data) != hashes:
