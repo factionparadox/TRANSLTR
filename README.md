@@ -1,6 +1,18 @@
-# Android Migration — desktop v0.10
+# TRANSLTR
+
+**Your escape hatch from Google.**
+
+TRANSLTR transfers accessible data from ordinary Android phones to privacy-focused Android systems such as iodéOS, without a Google account, root or a proprietary migration service. Named after the supercomputer in Dan Brown’s *Digital Fortress*, with the purpose inverted: moving personal data back under its owner’s control.
+
+Project repository: [factionparadox/TRANSLTR](https://github.com/factionparadox/TRANSLTR).
 
 Independent GPL-3.0-or-later local Linux application. Development build; not hardware-certified. No custom Android companion APK is required or shipped. The optional app-metadata utility is a desktop command, not an application installed on a phone.
+
+## Version and history
+
+Current version: **0.10.1** (naming and packaging update to v0.10.0). The Git history reconstructs ten development snapshots from the original archives; those tags are not original historical commits or release certifications. Earlier backup directory names, journals, format identifiers and vault behaviour are intentionally unchanged. The new package conflicts with the former `android-migration` package; remove the old package before installing if your package manager asks. Keep your backup vault separately.
+
+See [CHANGELOG.md](CHANGELOG.md) for snapshot history and [CONTRIBUTING.md](CONTRIBUTING.md) for development and publication.
 
 ## Requirements and starting
 
@@ -8,7 +20,7 @@ Independent GPL-3.0-or-later local Linux application. Development build; not har
 * Optional: Android build-tools `aapt2` (or `aapt`) on PATH, or in an existing Android SDK under `ANDROID_SDK_ROOT`, `ANDROID_HOME` or `~/Android/Sdk`. It is used only to read APK labels and icon paths. Optional Pillow (`python3 -c 'import PIL'`) enables raster icon resizing. No Gradle, compilation or SDK platform is needed for migration. If unavailable, the package ID and generic icon are shown.
 * Two data-capable USB cables and enough private local computer storage for a full backup. The GUI uses a managed gocryptfs encrypted workspace by default. Never choose a cloud-sync directory.
 
-Extract the archive, open its directory and run `python3 desktop.py`, or use the packaged `android-migration` launcher. Install gocryptfs and FUSE first. The main window automatically discovers serials, identifies a unique ready Samsung and Fairphone, and asks you to confirm the source/destination direction. Other devices can be selected manually. No terminal commands or serial typing are needed for normal GUI transfers after launch.
+Extract the archive, open its directory and run `python3 desktop.py`, or use the packaged `transltr` launcher. Install gocryptfs and FUSE first. The main window automatically discovers serials, identifies a unique ready Samsung and Fairphone, and asks you to confirm the source/destination direction. Other devices can be selected manually. No terminal commands or serial typing are needed for normal GUI transfers after launch.
 
 ## Encrypted backups (v0.10)
 
@@ -20,11 +32,11 @@ This protects stored backups while locked, not against a compromised or privileg
 
 ## Linux packages
 
-* Debian/Ubuntu: `sudo apt install ./android-migration_0.10.0-1_all.deb` from the package directory. Tested package construction and extraction on Debian, not a clean dependency installation.
+* Debian/Ubuntu: `sudo apt install ./transltr_0.10.1-1_all.deb` from the package directory. Tested package construction and extraction on Debian, not a clean dependency installation.
 * Arch: extract the separate Arch build bundle, enter its directory and run `makepkg -si` as a normal user. The recipe declares dependencies and verifies the bundled source checksum. `makepkg` is unavailable in the development environment; this recipe has not been built by Arch's toolchain here.
 * Other Linux: extract source and run `python3 desktop.py` after installing Python 3.11+, Tk, ADB, gocryptfs and FUSE. `sh packaging/install-tree.sh STAGING_ROOT` stages the application, launcher, desktop entry, icon and docs for your own packaging. Do not run it against the live filesystem root.
 
-Launch `android-migration` from the desktop menu or terminal after installation. No Android companion APK, Gradle or SDK platform is needed. AAPT/AAPT2 and Pillow remain optional for app metadata.
+Launch `transltr` from the desktop menu or terminal after installation. No Android companion APK, Gradle or SDK platform is needed. AAPT/AAPT2 and Pillow remain optional for app metadata.
 
 ## Phone preparation
 

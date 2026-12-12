@@ -1,18 +1,21 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-out=${1:-"$(pwd)/android-migration_0.10.0-1_all.deb"}
+out=${1:-"$(pwd)/transltr_0.10.1-1_all.deb"}
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT HUP INT TERM
 sh packaging/install-tree.sh "$stage"
 install -d "$stage/DEBIAN"
 cat > "$stage/DEBIAN/control" <<CONTROL
-Package: android-migration
-Version: 0.10.0-1
+Package: transltr
+Version: 0.10.1-1
 Section: utils
 Priority: optional
 Architecture: all
-Maintainer: Android Migration local build
+Conflicts: android-migration
+Replaces: android-migration
+Provides: android-migration
+Maintainer: TRANSLTR local build
 Depends: python3 (>= 3.11), python3-tk, adb, gocryptfs, fuse3
 Recommends: android-sdk-platform-tools-common, python3-pil
 Suggests: aapt

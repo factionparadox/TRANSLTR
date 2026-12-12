@@ -93,9 +93,9 @@ test_roundtrip_and_missing (test_migrate.MigrationTests.test_roundtrip_and_missi
 PASS: two distinct USB Android devices are ready. This is not a transfer test.
 Backing up Music
 Backup complete: 1 files. Absent folders: ['DCIM']
-Restoring into NEW directory /sdcard/Download/Migration-10fa403659a3 (no existing media overwritten)
+Restoring into NEW directory /sdcard/Download/Migration-1c4e7f6857a5 (no existing media overwritten)
 ok
-test_same_device (test_migrate.MigrationTests.test_same_device) ... Verified 1 files by SHA-256 read-back. Destination: /sdcard/Download/Migration-10fa403659a3
+test_same_device (test_migrate.MigrationTests.test_same_device) ... Verified 1 files by SHA-256 read-back. Destination: /sdcard/Download/Migration-1c4e7f6857a5
 Backing up Music
 ok
 test_serial_dispatch (test_migrate.MigrationTests.test_serial_dispatch) ... ok
@@ -150,7 +150,7 @@ test_secret_pipe (test_vault.VaultTests.test_secret_pipe) ... ok
 test_wrong_mount_not_unmounted (test_vault.VaultTests.test_wrong_mount_not_unmounted) ... ok
 
 ----------------------------------------------------------------------
-Ran 117 tests in 0.667s
+Ran 117 tests in 0.623s
 
 OK
 Backup complete: 1 files. Absent folders: []

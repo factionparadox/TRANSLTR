@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.env
+.env.*
+/build/
+/dist/
+*.deb
+*.pkg.tar.*
+*.bundle
+*.tar.gz
+/backup/
+/backups/
+/Android-migration-*/
+/gocryptfs.conf
+/gocryptfs.diriv

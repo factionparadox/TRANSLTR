@@ -28,12 +28,12 @@ class App:
     def __init__(self,root,adb=None,vault=None):
         self.vault=vault
         self.root=root; self.adb=adb or USBADB(); self.q=queue.Queue(); self.busy=False; self.scanning=False; self.devices=[]; self.labels={}; self.plan=None; self.stop=threading.Event(); self.initialized=False; self.remembered_pair=(None,None)
-        root.title('Android migration · Desktop v0.10'); root.geometry('1050x790'); root.minsize(790,660)
+        root.title('TRANSLTR · v0.10.1'); root.geometry('1050x790'); root.minsize(790,660)
         root.protocol('WM_DELETE_WINDOW',self.close)
         style=ttk.Style(root); style.configure('Title.TLabel',font=('TkDefaultFont',17,'bold')); style.configure('Section.TLabel',font=('TkDefaultFont',11,'bold'))
         shell=ttk.Frame(root,padding=14); shell.pack(fill='both',expand=True)
-        ttk.Label(shell,text='Android migration',style='Title.TLabel').pack(anchor='w')
-        ttk.Label(shell,text='Local USB transfer  •  No cloud account  •  No source deletion').pack(anchor='w',pady=(0,9))
+        ttk.Label(shell,text='TRANSLTR',style='Title.TLabel').pack(anchor='w')
+        ttk.Label(shell,text='Your escape hatch from Google  •  Local USB transfer  •  No source deletion').pack(anchor='w',pady=(0,9))
         prep=ttk.LabelFrame(shell,text='1   Prepare and connect',padding=8); prep.pack(fill='x')
         ttk.Label(prep,text='Both phones: finish setup, enable USB debugging, unlock and approve this computer.\nS24: temporarily disable Auto Blocker if it prevents debugging. Connect two USB data cables.',wraplength=950).pack(anchor='w')
         bar=ttk.Frame(prep); bar.pack(fill='x',pady=(5,0)); ttk.Button(bar,text='Full setup instructions',command=lambda:messagebox.showinfo('Phone preparation',HELP,parent=root)).pack(side='left')
@@ -207,7 +207,7 @@ class App:
         if self.busy or self.scanning:return
         b=self.labels.get(self.target.get())
         if not b:messagebox.showerror('Select destination','Select a ready destination phone.',parent=self.root);return
-        path=filedialog.askdirectory(parent=self.root,title='Choose complete Android-migration backup',initialdir=self.parent.get())
+        path=filedialog.askdirectory(parent=self.root,title='Choose complete TRANSLTR backup',initialdir=self.parent.get())
         if not path:return
         path=self.checked_path(path)
         if not path:return
@@ -312,7 +312,7 @@ class App:
         if self.busy or self.scanning:return
         b=self.labels.get(self.target.get())
         if not b:messagebox.showerror('Select destination','Select a ready destination phone.',parent=self.root);return
-        path=filedialog.askdirectory(parent=self.root,title='Choose verified local Android-migration backup',initialdir=self.parent.get())
+        path=filedialog.askdirectory(parent=self.root,title='Choose verified local TRANSLTR backup',initialdir=self.parent.get())
         if not path:return
         path=self.checked_path(path)
         if not path:return
@@ -379,7 +379,7 @@ class App:
         self.root.after(100,self.poll)
 
 def main():
-    parser=argparse.ArgumentParser(description="Local Android migration; encrypted workspace by default")
+    parser=argparse.ArgumentParser(description="TRANSLTR — local Android migration; encrypted workspace by default")
     parser.add_argument('--unencrypted',action='store_true',help='Explicitly opt out of managed encryption (e.g. already encrypted filesystem)')
     args=parser.parse_args();os.umask(0o077)
     root=tk.Tk();root.withdraw();vault=None

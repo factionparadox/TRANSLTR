@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=Android Migration
+Name=TRANSLTR
 Comment=Local USB migration with encrypted backups
-Exec=android-migration
-Icon=android-migration
+Exec=transltr
+Icon=transltr
 Terminal=false
 Categories=Utility;FileTools;
 StartupNotify=true
