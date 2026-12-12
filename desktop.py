@@ -1,23 +1,36 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Graphical local migration application (Linux, Python/Tk)."""
+"""TRANSLTR's window (GTK 4). The transfer work itself lives in the other modules."""
 
-import tkinter as tk
-from tkinter import ttk, filedialog, messagebox, simpledialog
-from pathlib import Path
-import queue, threading, base64, argparse, os, json
+import argparse
+import json
+import os
+import queue
+import sys
+import threading
 from datetime import datetime
-from vault import Vault, VaultError
-from engine import USBADB, default_pair, prepare, execute, FOLDERS
-from extensions import packages, transfer_apps, recover
-from structured import ADAPTERS, list_exports, transfer_export
-from resume import resume_restore
-from source_backup import source_backup
-from message_archive import compare_messages
-from export_compare import compare_exports
-from reconnect import journalled, identity, phase_ready
-from app_metadata import metadata, find_tool
-from chunks import check_tools
+from pathlib import Path
+from types import SimpleNamespace
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
+
+from app_metadata import find_tool, metadata  # noqa: E402
+from chunks import check_tools  # noqa: E402
+from engine import FOLDERS, USBADB, default_pair, execute, prepare  # noqa: E402
+from export_compare import compare_exports  # noqa: E402
+from extensions import packages, recover, transfer_apps  # noqa: E402
+from message_archive import compare_messages  # noqa: E402
+from reconnect import identity, journalled, phase_ready  # noqa: E402
+from resume import resume_restore  # noqa: E402
+from source_backup import source_backup  # noqa: E402
+from structured import ADAPTERS, list_exports, transfer_export  # noqa: E402
+from vault import Vault, VaultError  # noqa: E402
+
+APP_ID = "io.github.factionparadox.Transltr"
 
 HELP = """Prepare both phones (normal Android, not recovery or fastboot):
 S24: Settings → About phone → Software information → tap Build number 7 times. Settings → Developer options → USB debugging. If blocked, temporarily disable Auto Blocker in Security and privacy.
@@ -46,7 +59,8 @@ NAMES = {"DCIM": "Camera (DCIM)", "Download": "Downloads"}
 
 
 def gib(n):
-    return f"{n/1024**3:.2f} GiB"
+    """A size people can read: MiB below a gigabyte, GiB above."""
+    return f"{n / 1024**3:.2f} GiB" if n >= 1024**3 else f"{n / 1024**2:.1f} MiB"
 
 
 def duration(seconds):
@@ -96,211 +110,468 @@ def unfinished(parent, source, target):
     return max(found, key=lambda x: x[0])[1] if found else None
 
 
+# ---------------------------------------------------------------- dialogs
+# Small synchronous dialogs. Each runs a nested main loop until answered, so
+# the workflow code reads top to bottom. Tests replace these functions.
+
+
+def _wait(window, result):
+    loop = GLib.MainLoop()
+
+    def done(*_):
+        if loop.is_running():
+            loop.quit()
+        return False
+
+    window.connect("close-request", done)
+    window.connect("destroy", done)
+    window.present()
+    loop.run()
+    return result.get("value")
+
+
+def _keys(window, actions):
+    """Keyboard shortcuts for a dialog: Escape closes; other keys run actions."""
+    controller = Gtk.EventControllerKey()
+
+    def pressed(_c, keyval, _code, _state):
+        if keyval == Gdk.KEY_Escape:
+            window.close()
+            return True
+        name = Gdk.keyval_name(keyval) or ""
+        if name.lower() in actions:
+            actions[name.lower()]()
+            return True
+        return False
+
+    controller.connect("key-pressed", pressed)
+    window.add_controller(controller)
+
+
+def _dialog(parent, title, width=480):
+    win = Gtk.Window(title=title, modal=True, default_width=width)
+    if parent is not None:
+        win.set_transient_for(parent)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+    for side in ("top", "bottom", "start", "end"):
+        getattr(box, f"set_margin_{side}")(20)
+    win.set_child(box)
+    return win, box
+
+
+def _message(parent, title, text, buttons, default):
+    """buttons: (label, value, css class or None, shortcut key or None)."""
+    result = {"value": None}
+    win, box = _dialog(parent, title)
+    win.set_resizable(False)
+    box.append(Gtk.Label(label=text, wrap=True, xalign=0, max_width_chars=64))
+    row = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+    shortcuts = {}
+    for label, value, style, key in buttons:
+        button = Gtk.Button(label=label)
+        if style:
+            button.add_css_class(style)
+
+        def choose(_b=None, v=value):
+            result["value"] = v
+            win.close()
+
+        button.connect("clicked", choose)
+        row.append(button)
+        if key:
+            shortcuts[key] = choose
+        if value == default:
+            win.set_default_widget(button)
+    box.append(row)
+    _keys(win, shortcuts)
+    return _wait(win, result)
+
+
+def confirm(parent, title, text):
+    """Yes or no; the y and n keys answer too. Closing the window means no."""
+    buttons = [("No", False, None, "n"), ("Yes", True, "suggested-action", "y")]
+    return _message(parent, title, text, buttons, True) is True
+
+
+def choose3(parent, title, text, yes="Yes", no="No"):
+    """True, False, or None when cancelled."""
+    buttons = [("Cancel", None, None, None), (no, False, None, "n"), (yes, True, "suggested-action", "y")]
+    return _message(parent, title, text, buttons, True)
+
+
+def inform(parent, title, text):
+    _message(parent, title, text, [("OK", True, "suggested-action", None)], True)
+
+
+def error(parent, title, text):
+    _message(parent, title, text, [("OK", True, None, None)], True)
+
+
+def ask_secret(parent, title, text):
+    """A passphrase, or None when cancelled. Never stored."""
+    result = {"value": None}
+    win, box = _dialog(parent, title, 440)
+    box.append(Gtk.Label(label=text, wrap=True, xalign=0, max_width_chars=56))
+    entry = Gtk.PasswordEntry(show_peek_icon=True, activates_default=True)
+    box.append(entry)
+    row = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+    cancel, ok = Gtk.Button(label="Cancel"), Gtk.Button(label="OK")
+    ok.add_css_class("suggested-action")
+
+    def accept(*_):
+        result["value"] = entry.get_text()
+        win.close()
+
+    cancel.connect("clicked", lambda *_: win.close())
+    ok.connect("clicked", accept)
+    entry.connect("activate", accept)
+    row.append(cancel)
+    row.append(ok)
+    box.append(row)
+    win.set_default_widget(ok)
+    _keys(win, {})
+    value = _wait(win, result)
+    entry.set_text("")
+    return value
+
+
+def _file(start, finish, parent):
+    loop, out = GLib.MainLoop(), {}
+
+    def done(dialog, result):
+        try:
+            f = finish(result)
+            out["value"] = f.get_path() if f else None
+        except GLib.Error:
+            out["value"] = None
+        loop.quit()
+
+    start(parent, None, done)
+    loop.run()
+    return out.get("value")
+
+
+def pick_folder(parent, title, initial=None):
+    dialog = Gtk.FileDialog(title=title, modal=True)
+    if initial and Path(initial).is_dir():
+        dialog.set_initial_folder(Gio.File.new_for_path(str(initial)))
+    return _file(dialog.select_folder, dialog.select_folder_finish, parent)
+
+
+def pick_file(parent, title, initial=None, patterns=()):
+    dialog = Gtk.FileDialog(title=title, modal=True)
+    if initial and Path(initial).is_dir():
+        dialog.set_initial_folder(Gio.File.new_for_path(str(initial)))
+    if patterns:
+        name, globs = patterns
+        f = Gtk.FileFilter(name=name)
+        for g in globs:
+            f.add_pattern(g)
+        store = Gio.ListStore.new(Gtk.FileFilter)
+        store.append(f)
+        dialog.set_filters(store)
+        dialog.set_default_filter(f)
+    return _file(dialog.open, dialog.open_finish, parent)
+
+
+# ---------------------------------------------------------------- small widgets
+
+
+class Value:
+    """Readable, settable UI state: a label's text, an entry, a choice."""
+
+    def __init__(self, get, set):
+        self.get, self.set = get, set
+
+
+def label(text="", css=None, dim=False, wrap=True):
+    w = Gtk.Label(label=text, xalign=0, wrap=wrap)
+    w.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+    if css:
+        w.add_css_class(css)
+    if dim:
+        w.add_css_class("dim-label")
+    return w
+
+
+def text_value(widget):
+    return Value(widget.get_text, lambda v: widget.set_text(str(v)))
+
+
+def section(parent, title):
+    parent.append(label(title, "section"))
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+    box.add_css_class("card")
+    parent.append(box)
+    return box
+
+
+def button(text, action, css=None):
+    b = Gtk.Button(label=text)
+    b.connect("clicked", lambda *_: action())
+    if css:
+        b.add_css_class(css)
+    return b
+
+
+def list_rows(listbox):
+    out, i = [], 0
+    while (row := listbox.get_row_at_index(i)) is not None:
+        out.append(row)
+        i += 1
+    return out
+
+
+def run_in_background(work):
+    threading.Thread(target=work, daemon=True).start()
+
+
+# ---------------------------------------------------------------- main window
+
+
 class App:
-    def __init__(self, root, adb=None, vault=None):
+    def __init__(self, window, adb=None, vault=None):
+        self.window = window
         self.vault = vault
-        self.root = root
         self.adb = adb or USBADB()
         self.q = queue.Queue()
-        self.busy = self.scanning = self.initialized = False
-        self.devices = []
-        self.labels = {}
-        self.plan = None
-        self.auto_start = False
+        self.busy = self.scanning = self.initialized = self.auto_start = False
+        self.devices, self.labels, self.plan = [], {}, None
         self.stop = threading.Event()
         self.remembered_pair = (None, None)
-        self.tree = None  # devices are shown as plain text, not a table
-        root.title("TRANSLTR · v0.12.0")
-        root.geometry("900x800")
-        root.minsize(760, 600)
-        root.protocol("WM_DELETE_WINDOW", self.close)
-        style = ttk.Style(root)
-        style.configure("Title.TLabel", font=("TkDefaultFont", 20, "bold"))
-        style.configure("Phase.TLabel", font=("TkDefaultFont", 12, "bold"))
-        style.configure("Big.TButton", font=("TkDefaultFont", 13, "bold"), padding=(26, 10))
-        shell = ttk.Frame(root, padding=16)
-        shell.pack(fill="both", expand=True)
-        ttk.Label(shell, text="TRANSLTR", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(
-            shell,
-            text="Move your phone to a new one over USB. Encrypted on this computer. Nothing is deleted.",
-        ).pack(anchor="w", pady=(0, 10))
+        self._updating = False
+        self.app_chooser = self.data_dialog = self.export_chooser = None
+        install_css()
+        window.set_title("TRANSLTR")
+        window.set_default_size(920, 820)
+        window.set_icon_name("transltr")
+        window.connect("close-request", self.on_close)
+        header = Gtk.HeaderBar()
+        header.set_title_widget(label("TRANSLTR · v0.13.0", "heading", wrap=False))
+        window.set_titlebar(header)
+        self.help_button = button("How to connect", lambda: inform(self.window, "Phone preparation", HELP))
+        header.pack_end(self.help_button)
 
-        phones = ttk.LabelFrame(shell, text="1   Phones", padding=10)
-        phones.pack(fill="x")
-        row = ttk.Frame(phones)
-        row.pack(fill="x")
-        row.columnconfigure(1, weight=1)
-        row.columnconfigure(4, weight=1)
-        self.source, self.target = tk.StringVar(), tk.StringVar()
-        ttk.Label(row, text="From").grid(row=0, column=0, padx=(0, 6))
-        self.src = ttk.Combobox(row, textvariable=self.source, state="readonly")
-        self.src.grid(row=0, column=1, sticky="ew")
-        self.swap_button = ttk.Button(row, text="⇄", width=3, command=self.swap)
-        self.swap_button.grid(row=0, column=2, padx=8)
-        ttk.Label(row, text="To").grid(row=0, column=3, padx=(0, 6))
-        self.dst = ttk.Combobox(row, textvariable=self.target, state="readonly")
-        self.dst.grid(row=0, column=4, sticky="ew")
-        for w in (self.src, self.dst):
-            w.bind("<<ComboboxSelected>>", self.remember_selection)
-        bar = ttk.Frame(phones)
-        bar.pack(fill="x", pady=(6, 0))
-        self.status = tk.StringVar(value="Looking for phones…")
-        ttk.Label(bar, textvariable=self.status, wraplength=560, justify="left").pack(
-            side="left", fill="x", expand=True
-        )
-        ttk.Button(
-            bar,
-            text="How to connect",
-            command=lambda: messagebox.showinfo("Phone preparation", HELP, parent=root),
-        ).pack(side="right")
-        self.refresh = ttk.Button(bar, text="Refresh", command=self.scan)
-        self.refresh.pack(side="right", padx=6)
-        self.device_detail = tk.StringVar(value="")
-        ttk.Label(phones, textvariable=self.device_detail, wraplength=820, justify="left").pack(fill="x")
-
-        data = ttk.LabelFrame(shell, text="2   What to move", padding=10)
-        data.pack(fill="x", pady=10)
-        self.vars = {
-            f: tk.BooleanVar(
-                value=f in ("DCIM", "Pictures", "Movies", "Music", "Documents", "Download", "Recordings")
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        for side in ("top", "bottom", "start", "end"):
+            getattr(page, f"set_margin_{side}")(18)
+        # The page scrolls rather than growing past a small screen.
+        # The page scrolls rather than growing past a small screen; the footer stays put.
+        frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        outer = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+        outer.set_child(page)
+        frame.append(outer)
+        footer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        for side in ("bottom", "start", "end"):
+            getattr(footer, f"set_margin_{side}")(18)
+        footer.set_margin_top(8)
+        frame.append(footer)
+        window.set_child(frame)
+        page.append(label("TRANSLTR", "app-title"))
+        page.append(
+            label(
+                "Move your phone to a new one over USB. Encrypted on this computer. Nothing is deleted.",
+                dim=True,
             )
-            for f in FOLDERS
-        }
-        self.checks = []
-        for i, (f, v) in enumerate(self.vars.items()):
-            w = ttk.Checkbutton(data, text=NAMES.get(f, f), variable=v, command=self.invalidate)
-            w.grid(row=i // 4, column=i % 4, sticky="w", padx=5, pady=1)
-            self.checks.append(w)
-        self.parent = tk.StringVar(value=str(vault.data if vault else Path.home()))
-        self.where = tk.StringVar()
-        ttk.Label(data, textvariable=self.where, foreground="#555").grid(
-            row=3, column=0, columnspan=4, sticky="w", pady=(6, 0)
         )
-        self.parent.trace_add("write", lambda *a: (self.invalidate(), self.show_where()))
-        self.show_where()
 
-        run = self.run_frame = ttk.LabelFrame(shell, text="3   Transfer", padding=10)
-        run.pack(fill="both", expand=True)
-        controls = ttk.Frame(run)
-        controls.pack(fill="x")
-        self.go = ttk.Button(
-            controls, text="Transfer", style="Big.TButton", command=self.transfer, state="disabled"
+        # 1  Phones
+        phones = section(page, "1   Phones")
+        row = Gtk.Box(spacing=8)
+        self.src = Gtk.DropDown.new_from_strings([])
+        self.dst = Gtk.DropDown.new_from_strings([])
+        for w in (self.src, self.dst):
+            w.set_hexpand(True)
+            w.connect("notify::selected", self.remember_selection)
+        self.swap_button = button("⇄", self.swap)
+        self.swap_button.set_tooltip_text("Swap From and To")
+        row.append(label("From", wrap=False))
+        row.append(self.src)
+        row.append(self.swap_button)
+        row.append(label("To", wrap=False))
+        row.append(self.dst)
+        phones.append(row)
+        self.source, self.target = self._choice(self.src), self._choice(self.dst)
+        bar = Gtk.Box(spacing=8)
+        status = label("Looking for phones…")
+        status.set_hexpand(True)
+        self.status = text_value(status)
+        self.refresh = button("Refresh", self.scan)
+        bar.append(status)
+        bar.append(self.refresh)
+        phones.append(bar)
+        detail = label("", dim=True)
+        detail.set_visible(False)
+        # Only shown when a phone needs attention.
+        self.device_detail = Value(
+            detail.get_text, lambda v: (detail.set_text(v), detail.set_visible(bool(v)))
         )
-        self.go.pack(side="left")
-        self.cancel = ttk.Button(controls, text="Stop", command=self.request_stop, state="disabled")
-        self.cancel.pack(side="left", padx=10)
-        self.phase = tk.StringVar(value="")
-        ttk.Label(run, textvariable=self.phase, style="Phase.TLabel").pack(anchor="w", pady=(10, 2))
-        self.progress = ttk.Progressbar(run, mode="determinate", maximum=100)
-        self.progress.pack(fill="x")
-        self.transfer_status = tk.StringVar(value="")
-        ttk.Label(run, textvariable=self.transfer_status, wraplength=820).pack(
-            anchor="w", fill="x", pady=(4, 0)
-        )
-        self.summary = tk.StringVar(value="Connect both phones. TRANSLTR picks the Samsung as the source.")
-        ttk.Label(run, textvariable=self.summary, wraplength=820, justify="left").pack(
-            anchor="w", fill="x", pady=(4, 6)
-        )
-        logframe = ttk.Frame(run)
-        logframe.pack(fill="both", expand=True)
-        self.log = tk.Text(logframe, height=5, wrap="word", state="disabled")
-        self.log.pack(side="left", fill="both", expand=True)
-        scroll = ttk.Scrollbar(logframe, command=self.log.yview)
-        scroll.pack(side="right", fill="y")
-        self.log.configure(yscrollcommand=scroll.set)
+        phones.append(detail)
 
-        more = ttk.Frame(shell)
-        # Packed at the bottom before the transfer area, so it never gets squeezed out.
-        more.pack(fill="x", pady=(10, 0), side="bottom", before=run)
-        self.apps = ttk.Button(more, text="Apps…", command=self.list_apps)
-        self.apps.pack(side="left")
-        self.structured = ttk.Button(more, text="Contacts, messages & more…", command=self.structured_dialog)
-        self.structured.pack(side="left", padx=6)
-        self.checklist = ttk.Button(
-            more,
-            text="Leaving Google: checklist",
-            command=lambda: messagebox.showinfo("Before you leave the S24", CHECKLIST, parent=root),
-        )
-        self.checklist.pack(side="left")
-        self.advanced_shown = tk.BooleanVar(value=False)
-        ttk.Checkbutton(
-            more, text="Advanced", variable=self.advanced_shown, command=self.toggle_advanced
-        ).pack(side="right")
+        # 2  What to move
+        data = section(page, "2   What to move")
+        grid = Gtk.Grid(column_spacing=18, row_spacing=4)
+        self.vars = {}
+        default = ("DCIM", "Pictures", "Movies", "Music", "Documents", "Download", "Recordings")
+        for i, f in enumerate(FOLDERS):
+            check = Gtk.CheckButton(label=NAMES.get(f, f), active=f in default)
+            check.connect("toggled", lambda *_: self.invalidate())
+            grid.attach(check, i % 4, i // 4, 1, 1)
+            self.vars[f] = check
+        self.checks = list(self.vars.values())
+        data.append(grid)
+        where = label("", dim=True)
+        self.where = text_value(where)
+        data.append(where)
 
-        # Advanced and recovery tools, hidden until asked for.
-        self.advanced = ttk.LabelFrame(shell, text="Advanced and recovery", padding=8)
-        loc = ttk.Frame(self.advanced)
-        loc.pack(fill="x")
-        ttk.Label(loc, text="Encrypted vault workspace:" if vault else "Backup folder (not encrypted):").pack(
-            side="left"
+        # 3  Transfer
+        run = section(page, "3   Transfer")
+        run.set_vexpand(True)
+        controls = Gtk.Box(spacing=10)
+        self.go = button("Transfer", self.transfer, "suggested-action")
+        self.go.add_css_class("transfer")
+        self.go.set_sensitive(False)
+        self.cancel = button("Stop", self.request_stop)
+        self.cancel.set_sensitive(False)
+        self.cancel.set_valign(Gtk.Align.CENTER)
+        controls.append(self.go)
+        controls.append(self.cancel)
+        run.append(controls)
+        phase = label("", "phase")
+        self.phase = text_value(phase)
+        run.append(phase)
+        self.progress = Gtk.ProgressBar()
+        run.append(self.progress)
+        stats = label("", dim=True)
+        self.transfer_status = text_value(stats)
+        run.append(stats)
+        summary = label("Connect both phones. TRANSLTR picks the Samsung as the source.")
+        summary.set_selectable(True)
+        self.summary = text_value(summary)
+        run.append(summary)
+        self.log = Gtk.TextView(
+            editable=False, cursor_visible=False, monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR
         )
-        self.entry = ttk.Entry(loc, textvariable=self.parent)
-        self.entry.pack(side="left", fill="x", expand=True, padx=5)
-        self.browse = ttk.Button(loc, text="Browse…", command=self.browse_dir)
-        self.browse.pack(side="left")
+        scroller = Gtk.ScrolledWindow(vexpand=True, min_content_height=90)
+        scroller.set_child(self.log)
+        run.append(scroller)
+
+        # More, and the hidden advanced tools
+        more = Gtk.Box(spacing=8)
+        self.apps = button("Apps…", self.list_apps)
+        self.structured = button("Contacts, messages & more…", self.structured_dialog)
+        self.checklist = button(
+            "Leaving Google: checklist", lambda: inform(self.window, "Before you leave the S24", CHECKLIST)
+        )
+        for w in (self.apps, self.structured, self.checklist):
+            more.append(w)
+        spacer = Gtk.Box(hexpand=True)
+        more.append(spacer)
+        self.advanced_toggle = Gtk.ToggleButton(label="Advanced")
+        self.advanced_toggle.connect("toggled", lambda b: self.advanced.set_reveal_child(b.get_active()))
+        more.append(self.advanced_toggle)
+        footer.append(more)
+
+        self.advanced = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN)
+        adv = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        adv.add_css_class("card")
+        self.advanced.set_child(adv)
+        footer.append(self.advanced)
+        loc = Gtk.Box(spacing=6)
+        loc.append(
+            label("Encrypted vault workspace:" if vault else "Backup folder (not encrypted):", wrap=False)
+        )
+        self.entry = Gtk.Entry(hexpand=True)
+        self.entry.set_text(str(vault.data if vault else Path.home()))
+        self.parent = text_value(self.entry)
+        self.entry.connect("changed", lambda *_: (self.invalidate(), self.show_where()))
+        self.browse = button("Browse…", self.browse_dir)
+        loc.append(self.entry)
+        loc.append(self.browse)
+        adv.append(loc)
         if vault:
-            self.entry.configure(state="readonly")
-            self.browse.configure(state="disabled")
-        self.layout = tk.StringVar(value="resume")
+            self.entry.set_editable(False)
+            self.browse.set_sensitive(False)
+        modes = Gtk.Box(spacing=12)
         self.layouts = []
-        opts = ttk.Frame(self.advanced)
-        opts.pack(fill="x", pady=4)
-        for label, value in (
+        first = None
+        for text, value in (
             ("Resumable, standard folders (recommended)", "resume"),
             ("Folder copy, standard folders", "media"),
             ("Folder copy, one Download folder", "staged"),
         ):
-            w = ttk.Radiobutton(opts, text=label, value=value, variable=self.layout, command=self.invalidate)
-            w.pack(side="left", padx=(0, 10))
-            self.layouts.append(w)
-        self.auto_reconnect = tk.BooleanVar(value=True)
-        self.reconnect_check = ttk.Checkbutton(
-            self.advanced,
-            text="Carry on automatically when a cable is unplugged and the same phone returns",
-            variable=self.auto_reconnect,
+            radio = Gtk.CheckButton(label=text, active=value == "resume")
+            radio.mode = value
+            if first:
+                radio.set_group(first)
+            first = first or radio
+            radio.connect("toggled", lambda *_: self.invalidate())
+            modes.append(radio)
+            self.layouts.append(radio)
+        adv.append(modes)
+        self.layout = Value(
+            lambda: next(r.mode for r in self.layouts if r.get_active()),
+            lambda v: next(r for r in self.layouts if r.mode == v).set_active(True),
         )
-        self.reconnect_check.pack(anchor="w")
-        tools = ttk.Frame(self.advanced)
-        tools.pack(fill="x", pady=(4, 0))
-        self.pre = ttk.Button(tools, text="Check only", command=self.preflight)
-        self.pre.pack(side="left")
-        self.source_resume = ttk.Button(tools, text="Resume a backup…", command=self.source_resume_dialog)
-        self.source_resume.pack(side="left", padx=6)
-        self.resume = ttk.Button(tools, text="Resume a restore…", command=self.resume_dialog)
-        self.resume.pack(side="left")
-        self.recovery = ttk.Button(tools, text="Restore a backup (folder copy)…", command=self.restore_backup)
-        self.recovery.pack(side="left", padx=6)
-        self.root.after(100, self.poll)
-        self.root.after(50, self.scan)
-
-    def toggle_advanced(self):
-        if self.advanced_shown.get():
-            self.advanced.pack(fill="x", pady=(10, 0), side="bottom", before=self.run_frame)
-        else:
-            self.advanced.pack_forget()
-
-    def show_where(self):
-        where = self.parent.get()
-        self.where.set(
-            f"Backups are kept, encrypted, in your vault ({getattr(self.vault, 'cipher', where)})."
-            if self.vault
-            else f"Backups are kept in {where} (not encrypted)."
+        self.reconnect_check = Gtk.CheckButton(
+            label="Carry on automatically when a cable is unplugged and the same phone returns", active=True
         )
+        self.auto_reconnect = Value(self.reconnect_check.get_active, self.reconnect_check.set_active)
+        adv.append(self.reconnect_check)
+        tools = Gtk.Box(spacing=6)
+        self.pre = button("Check only", self.preflight)
+        self.source_resume = button("Resume a backup…", self.source_resume_dialog)
+        self.resume = button("Resume a restore…", self.resume_dialog)
+        self.recovery = button("Restore a backup (folder copy)…", self.restore_backup)
+        for w in (self.pre, self.source_resume, self.resume, self.recovery):
+            tools.append(w)
+        adv.append(tools)
+        self.show_where()
+        window.present()
+        GLib.timeout_add(100, self.poll)
+        GLib.timeout_add(50, self._scan_once)
 
-    def swap(self):
-        if self.busy:
-            return
-        a, b = self.source.get(), self.target.get()
-        self.source.set(b)
-        self.target.set(a)
-        self.remember_selection()
+    # ------------------------------------------------------------ helpers
+
+    def _choice(self, dropdown):
+        def get():
+            item = dropdown.get_selected_item()
+            return item.get_string() if item is not None else ""
+
+        def set(text):
+            model = dropdown.get_model()
+            names = [model.get_string(i) for i in range(model.get_n_items())]
+            dropdown.set_selected(names.index(text) if text in names else Gtk.INVALID_LIST_POSITION)
+
+        return Value(get, set)
+
+    def _scan_once(self):
+        self.scan()
+        return False
+
+    def after(self, ms, action):
+        GLib.timeout_add(ms, lambda: (action(), False)[1])
 
     def logline(self, s):
-        self.log.configure(state="normal")
-        self.log.insert("end", s + "\n")
-        self.log.see("end")
-        self.log.configure(state="disabled")
+        buf = self.log.get_buffer()
+        buf.insert(buf.get_end_iter(), s + "\n")
+        self.log.scroll_to_mark(buf.get_insert(), 0, False, 0, 0)
+
+    def log_text(self):
+        buf = self.log.get_buffer()
+        return buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)
+
+    def show_where(self):
+        if self.vault:
+            self.where.set(
+                f"Backups are kept, encrypted, in your vault ({getattr(self.vault, 'cipher', self.parent.get())})."
+            )
+        else:
+            self.where.set(f"Backups are kept in {self.parent.get()} (not encrypted).")
+
+    def ready_for(self, action):
+        """Actions wait for a running transfer. A background phone check is read-only, so it never blocks."""
+        return not self.busy
 
     def pair(self):
         a, b = self.labels.get(self.source.get()), self.labels.get(self.target.get())
@@ -308,7 +579,7 @@ class App:
 
     def invalidate(self):
         self.plan = None
-        self.go.configure(state="normal" if self.pair()[0] and not self.busy else "disabled")
+        self.go.set_sensitive(bool(self.pair()[0]) and not self.busy)
 
     def checked_path(self, path):
         if not self.vault:
@@ -316,21 +587,33 @@ class App:
         try:
             return self.vault.guard(path)
         except (VaultError, OSError) as e:
-            messagebox.showerror("Encrypted vault", str(e), parent=self.root)
+            error(self.window, "Encrypted vault", str(e))
             return None
 
     def browse_dir(self):
         if self.vault:
             return
-        p = filedialog.askdirectory(initialdir=self.parent.get(), parent=self.root)
+        p = pick_folder(self.window, "Choose a backup folder", self.parent.get())
         if p:
             self.parent.set(p)
+
+    def swap(self):
+        if self.busy:
+            return
+        a, b = self.source.get(), self.target.get()
+        self._updating = True
+        self.source.set(b)
+        self.target.set(a)
+        self._updating = False
+        self.remember_selection()
+
+    # ------------------------------------------------------------ devices
 
     def scan(self):
         if self.busy or self.scanning:
             return
         self.scanning = True
-        self.refresh.configure(state="disabled")
+        self.refresh.set_sensitive(False)
 
         def job():
             try:
@@ -338,9 +621,11 @@ class App:
             except Exception as e:
                 self.q.put(("scanerror", str(e)))
 
-        threading.Thread(target=job, daemon=True).start()
+        run_in_background(job)
 
-    def remember_selection(self, _=None):
+    def remember_selection(self, *_):
+        if self._updating:
+            return
         self.remembered_pair = (
             self.labels.get(self.source.get()) or self.remembered_pair[0],
             self.labels.get(self.target.get()) or self.remembered_pair[1],
@@ -352,27 +637,31 @@ class App:
             self.labels.get(self.source.get()) or self.remembered_pair[0],
             self.labels.get(self.target.get()) or self.remembered_pair[1],
         )
-        old_ready = {(d.serial, d.state, d.model, d.manufacturer) for d in self.devices}
+        old = {(d.serial, d.state, d.model, d.manufacturer) for d in self.devices}
         self.devices = devices
-        new_ready = {(d.serial, d.state, d.model, d.manufacturer) for d in devices}
-        if old_ready != new_ready:
-            self.invalidate()
+        if old != {(d.serial, d.state, d.model, d.manufacturer) for d in devices}:
+            self.plan = None
         self.labels = {
             f"{d.label} [{d.serial}]": d.serial
             for d in devices
             if d.ready and sum(x.serial == d.serial for x in devices) == 1
         }
         reverse = {v: k for k, v in self.labels.items()}
-        self.src.configure(values=list(self.labels))
-        self.dst.configure(values=list(self.labels))
         if not self.initialized and len(self.labels) >= 2:
             auto = default_pair(devices)
             if all(s in reverse for s in auto):
                 old_pair = auto
                 self.initialized = True
         self.remembered_pair = old_pair
-        self.source.set(reverse.get(old_pair[0], ""))
-        self.target.set(reverse.get(old_pair[1], ""))
+        names = list(self.labels)
+        self._updating = True
+        for dropdown, serial in ((self.src, old_pair[0]), (self.dst, old_pair[1])):
+            current = [dropdown.get_model().get_string(i) for i in range(dropdown.get_model().get_n_items())]
+            if current != names:
+                dropdown.set_model(Gtk.StringList.new(names))
+            wanted = reverse.get(serial, "")
+            dropdown.set_selected(names.index(wanted) if wanted in names else Gtk.INVALID_LIST_POSITION)
+        self._updating = False
         ready = len(self.labels)
         if not devices:
             self.status.set("No phones found. Plug both in with USB debugging on (see How to connect).")
@@ -380,9 +669,8 @@ class App:
             self.status.set(f"{len(devices)} phone(s) found, {ready} ready. Both need to be ready.")
         else:
             self.status.set("Both phones ready. Check From and To, then press Transfer.")
-        waiting = [f"{d.label}: {d.detail}" for d in devices if not d.ready]
-        self.device_detail.set("\n".join(waiting))
-        self.pre.configure(state="normal" if ready >= 2 else "disabled")
+        self.device_detail.set("\n".join(f"{d.label}: {d.detail}" for d in devices if not d.ready))
+        self.pre.set_sensitive(ready >= 2 and not self.busy)
         self.invalidate()
 
     def set_busy(self, value):
@@ -392,7 +680,6 @@ class App:
             + self.layouts
             + [
                 self.reconnect_check,
-                self.entry,
                 self.browse,
                 self.pre,
                 self.refresh,
@@ -402,32 +689,46 @@ class App:
                 self.structured,
                 self.resume,
                 self.source_resume,
+                self.src,
+                self.dst,
             ]
         ):
-            w.configure(state="disabled" if value else "normal")
-        for w in (self.src, self.dst):
-            w.configure(state="disabled" if value else "readonly")
+            w.set_sensitive(not value)
         if self.vault:
-            self.entry.configure(state="disabled" if value else "readonly")
-            self.browse.configure(state="disabled")
-        self.cancel.configure(state="disabled")
+            self.browse.set_sensitive(False)
+        self.cancel.set_sensitive(False)
         if value:
-            self.go.configure(state="disabled")
-            self.progress.configure(value=0)
+            self.go.set_sensitive(False)
+            self.progress.set_fraction(0)
             self.transfer_status.set("")
         else:
             self.invalidate()
 
+    def begin(self, message):
+        self.set_busy(True)
+        self.stop.clear()
+        self.cancel.set_sensitive(True)
+        self.summary.set(message)
+
+    def recovery_options(self):
+        return dict(
+            enabled=self.auto_reconnect.get(), stop=self.stop.is_set, report=lambda s: self.q.put(("log", s))
+        )
+
+    # ------------------------------------------------------------ transfer
+
     def preflight(self):
-        if self.busy or self.scanning:
+        if not self.ready_for(self.preflight):
             return
-        a, b = self.labels.get(self.source.get()), self.labels.get(self.target.get())
-        if not a or not b or a == b:
-            messagebox.showerror("Select phones", "Choose two different ready devices.", parent=self.root)
+        a, b = self.pair()
+        if not a:
+            error(self.window, "Choose phones", "Choose two different ready phones.")
+            self.auto_start = False
             return
-        folders = [f for f, v in self.vars.items() if v.get()]
+        folders = [f for f, check in self.vars.items() if check.get_active()]
         parent = self.checked_path(self.parent.get())
         if not parent:
+            self.auto_start = False
             return
         self.initialized = True
         self.invalidate()
@@ -444,31 +745,26 @@ class App:
             except Exception as e:
                 self.q.put(("error", str(e)))
 
-        threading.Thread(target=job, daemon=True).start()
-
-    def recovery_options(self):
-        return dict(
-            enabled=self.auto_reconnect.get(), stop=self.stop.is_set, report=lambda s: self.q.put(("log", s))
-        )
+        run_in_background(job)
 
     def transfer(self):
         """The one button: offer to finish an interrupted transfer, else check and start."""
-        if self.busy or self.scanning:
+        if not self.ready_for(self.transfer):
             return
         a, b = self.pair()
         if not a:
-            messagebox.showerror("Choose phones", "Choose two different ready phones.", parent=self.root)
+            error(self.window, "Choose phones", "Choose two different ready phones.")
             return
         parent = self.checked_path(self.parent.get())
         if not parent:
             return
         found = unfinished(parent, a, b)
-        if found and messagebox.askyesno(
+        if found and confirm(
+            self.window,
             "Unfinished transfer",
             f"An earlier transfer between these phones did not finish ({found['when']}).\n\n"
             "Continue it? Files already copied and checked are not copied again.\n"
             "Choose No to start a new transfer.",
-            parent=self.root,
         ):
             return self.continue_transfer(found)
         self.auto_start = True
@@ -483,15 +779,9 @@ class App:
             src, dst, found["backup"], found.get("journal"), backup_done=found["kind"] != "source"
         )
 
-    def begin(self, message):
-        self.set_busy(True)
-        self.stop.clear()
-        self.cancel.configure(state="normal")
-        self.summary.set(message)
-
     def start(self):
         p = self.plan
-        if not p or self.busy or self.scanning:
+        if not p or self.busy:
             return
         if not self.checked_path(p.parent):
             return
@@ -501,13 +791,13 @@ class App:
             if layout in ("media", "resume")
             else "one new folder in Downloads"
         )
-        if not messagebox.askyesno(
+        if not confirm(
+            self.window,
             "Start the transfer?",
             f"Copy about {gib(p.size)} from {p.source.label} to {p.target.label}.\n\n"
             f"Files go into {location}. Nothing on the {p.source.label} is changed or deleted, "
             "and nothing already on the new phone is overwritten.\n\n"
             "Keep both phones plugged in and unlocked. If a cable comes out, plug it back in and it carries on.",
-            parent=self.root,
         ):
             self.phase.set("")
             return
@@ -525,7 +815,7 @@ class App:
             except Exception as e:
                 self.q.put(("error", str(e)))
 
-        threading.Thread(target=job, daemon=True).start()
+        run_in_background(job)
 
     def run_phases(self, src, dst, backup, journal, backup_done=False, plan=None):
         """Step 1: back up the source into the vault. Step 2: restore to the destination."""
@@ -565,278 +855,198 @@ class App:
                 prog(0, 1)
                 self.q.put(("phase", f"Step 2 of 2 · Copying to the {dst.label} and checking every file"))
                 phase_ready(self.adb, identity(dst), **options)
-                self.q.put(
-                    (
-                        "resumedone",
-                        journalled(
-                            lambda session, created: resume_restore(
-                                self.adb,
-                                dst.serial,
-                                folder,
-                                session=session,
-                                report=log,
-                                progress=prog,
-                                stop=self.stop.is_set,
-                                telemetry=tele,
-                                on_created=created,
-                            ),
-                            self.adb,
-                            identity(dst),
-                            session=journal,
-                            **options,
-                        ),
-                    )
+                done = journalled(
+                    lambda session, created: resume_restore(
+                        self.adb,
+                        dst.serial,
+                        folder,
+                        session=session,
+                        report=log,
+                        progress=prog,
+                        stop=self.stop.is_set,
+                        telemetry=tele,
+                        on_created=created,
+                    ),
+                    self.adb,
+                    identity(dst),
+                    session=journal,
+                    **options,
                 )
+                self.q.put(("resumedone", done))
             except Exception as e:
                 self.q.put(("error", str(e)))
 
-        threading.Thread(target=job, daemon=True).start()
+        run_in_background(job)
+
+    # ------------------------------------------------------------ apps
 
     def list_apps(self):
-        if self.busy or self.scanning:
+        if not self.ready_for(self.list_apps):
             return
-        a, b = self.labels.get(self.source.get()), self.labels.get(self.target.get())
-        if not a or not b or a == b:
-            messagebox.showerror("Select phones", "Choose two different ready devices.", parent=self.root)
+        a, b = self.pair()
+        if not a:
+            error(self.window, "Choose phones", "Choose two different ready phones.")
             return
         temp_root = self.checked_path(self.parent.get())
         if not temp_root:
             return
         tool = find_tool()
-        self.invalidate()
-        self.set_busy(True)
-        self.stop.clear()
-        self.cancel.configure(state="normal")
-        self.summary.set(
+        self.begin(
             "Reading installed app names and icons…"
             if tool
-            else "Reading package list (optional aapt2 not found)…"
+            else "Reading the app list (optional aapt2 not found)…"
         )
 
         def job():
             try:
                 self.adb.require_pair(a, b)
                 available = sorted(packages(self.adb, a, True) - packages(self.adb, b))
-                self.q.put(
-                    (
-                        "appchoices",
-                        (
-                            a,
-                            b,
-                            metadata(
-                                self.adb,
-                                a,
-                                available,
-                                tool=tool,
-                                report=lambda x: self.q.put(("log", x)),
-                                stop=self.stop.is_set,
-                                temp_root=temp_root if self.vault else None,
-                            ),
-                        ),
-                    )
+                info = metadata(
+                    self.adb,
+                    a,
+                    available,
+                    tool=tool,
+                    report=lambda x: self.q.put(("log", x)),
+                    stop=self.stop.is_set,
+                    temp_root=temp_root if self.vault else None,
                 )
+                self.q.put(("appchoices", (a, b, info)))
             except Exception as e:
                 self.q.put(("error", str(e)))
 
-        threading.Thread(target=job, daemon=True).start()
+        run_in_background(job)
 
     def choose_apps(self, a, b, available):
         self.set_busy(False)
         if not available:
-            messagebox.showinfo(
-                "Applications", "No missing third-party applications found.", parent=self.root
-            )
-            self.root.after(100, self.scan)
+            inform(self.window, "Apps", "Every third-party app on the source is already on the destination.")
+            self.after(100, self.scan)
             return
-        w = tk.Toplevel(self.root)
-        w.title("Select applications")
-        w.geometry("680x480")
-        w.transient(self.root)
-        w.grab_set()
-        ttk.Label(
-            w,
-            text="Choose apps to copy. No selection by default. APKs only, not app data.\nSkip Google/Samsung apps you do not want. Some apps may not run on iodéOS.",
-            wraplength=640,
-        ).pack(padx=10, pady=10)
-        frame = ttk.Frame(w)
-        frame.pack(fill="both", expand=True, padx=10)
-        tree = ttk.Treeview(
-            frame, columns=("package", "note"), selectmode="extended", height=10, style="Apps.Treeview"
+        win, box = _dialog(self.window, "Choose apps to copy", 680)
+        win.set_default_size(680, 520)
+        box.append(
+            label(
+                "Choose apps to install on the new phone. Nothing is selected to begin with. Only the apps are copied, "
+                "not their data or sign-ins. Leave out Google and Samsung apps you no longer want; some apps need "
+                "Google services and may not work on iodéOS."
+            )
         )
-        tree.heading("#0", text="Application")
-        tree.heading("package", text="Package ID")
-        tree.heading("note", text="Metadata")
-        tree.column("#0", width=190)
-        tree.column("package", width=205)
-        tree.column("note", width=235)
-        tree.pack(side="left", fill="both", expand=True)
-        sb = ttk.Scrollbar(frame, command=tree.yview)
-        sb.pack(side="right", fill="y")
-        tree.configure(yscrollcommand=sb.set)
-        ttk.Style(w).configure("Apps.Treeview", rowheight=34)
-        generic = tk.PhotoImage(master=w, width=28, height=28)
-        generic.put("#60758a", to=(3, 3, 25, 25))
-        generic.put("#e2e8f0", to=(8, 8, 20, 20))
-        tree.icons = [generic]
+        # Tick boxes, not list selection: nothing may be chosen until the user ticks it.
+        listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        listbox.add_css_class("boxed-list")
+        listbox.connect("row-activated", lambda _l, row: row.check.set_active(not row.check.get_active()))
         for info in available:
-            image = generic
+            row = Gtk.ListBoxRow(activatable=True)
+            row.package = info.package
+            line = Gtk.Box(spacing=10, margin_top=4, margin_bottom=4, margin_start=6, margin_end=6)
+            row.check = Gtk.CheckButton()
+            line.append(row.check)
+            image = Gtk.Image.new_from_icon_name("application-x-executable")
             if info.icon:
                 try:
-                    image = tk.PhotoImage(master=w, data=base64.b64encode(info.icon).decode("ascii"))
-                    tree.icons.append(image)
-                except tk.TclError:
+                    image = Gtk.Image.new_from_paintable(
+                        Gdk.Texture.new_from_bytes(GLib.Bytes.new(info.icon))
+                    )
+                except GLib.Error:
                     pass
-            tree.insert(
-                "", "end", iid=info.package, text=info.label, image=image, values=(info.package, info.note)
-            )
+            image.set_pixel_size(32)
+            line.append(image)
+            names = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            names.append(label(info.label, wrap=False))
+            extra = [x for x in (info.package if info.label != info.package else "", info.note) if x]
+            if extra:
+                names.append(label(" · ".join(extra), dim=True, wrap=False))
+            line.append(names)
+            row.set_child(line)
+            listbox.append(row)
+        scroller = Gtk.ScrolledWindow(vexpand=True)
+        scroller.set_child(listbox)
+        box.append(scroller)
 
         def submit():
-            chosen = list(tree.selection())
+            chosen = [r.package for r in list_rows(listbox) if r.check.get_active()]
             if not chosen:
                 return
-            if not messagebox.askyesno(
-                "Confirm installations",
-                f"Install {len(chosen)} selected packages on {b} from {a}? Existing packages are checked and skipped. No app data is copied.",
-                parent=w,
+            if not confirm(
+                win,
+                "Install these apps?",
+                f"Install {len(chosen)} app(s) on the new phone? Apps already there are skipped. No app data is copied.",
             ):
                 return
             parent = self.checked_path(self.parent.get())
             if not parent:
                 return
-            w.destroy()
-            self.set_busy(True)
-            self.stop.clear()
-            self.cancel.configure(state="normal")
+            win.destroy()
+            self.app_chooser = None
+            self.begin("Installing apps…")
 
             def job():
                 try:
-                    self.q.put(
-                        (
-                            "appdone",
-                            transfer_apps(
-                                self.adb,
-                                a,
-                                b,
-                                chosen,
-                                parent,
-                                lambda x: self.q.put(("log", x)),
-                                lambda n, t: self.q.put(("progress", (n, t))),
-                                self.stop.is_set,
-                            ),
-                        )
+                    result = transfer_apps(
+                        self.adb,
+                        a,
+                        b,
+                        chosen,
+                        parent,
+                        lambda x: self.q.put(("log", x)),
+                        lambda n, t: self.q.put(("progress", (n, t))),
+                        self.stop.is_set,
                     )
+                    self.q.put(("appdone", result))
                 except Exception as e:
                     self.q.put(("error", str(e)))
 
-            threading.Thread(target=job, daemon=True).start()
+            run_in_background(job)
 
-        ttk.Button(w, text="Install selected apps", command=submit).pack(pady=8)
+        install = button("Install selected apps", submit, "suggested-action")
+        install.set_halign(Gtk.Align.END)
+        box.append(install)
+        win.connect("close-request", lambda *_: (self.after(100, self.scan), False)[1])
+        self.app_chooser = SimpleNamespace(window=win, list=listbox, install=install)
+        win.present()
 
-        def close():
-            w.destroy()
-            self.root.after(100, self.scan)
-
-        w.protocol("WM_DELETE_WINDOW", close)
-
-    def restore_backup(self):
-        if self.busy or self.scanning:
-            return
-        b = self.labels.get(self.target.get())
-        if not b:
-            messagebox.showerror("Select destination", "Select a ready destination phone.", parent=self.root)
-            return
-        path = filedialog.askdirectory(
-            parent=self.root, title="Choose complete TRANSLTR backup", initialdir=self.parent.get()
-        )
-        if not path:
-            return
-        path = self.checked_path(path)
-        if not path:
-            return
-        layout = self.layout.get()
-        location = (
-            "new subfolders inside standard Android folders"
-            if layout in ("media", "resume")
-            else "one new Download folder"
-        )
-        if not messagebox.askyesno(
-            "Confirm recovery",
-            f"Restore verified backup to {b}? Restore into {location}. Prior partial copies remain untouched.",
-            parent=self.root,
-        ):
-            return
-        self.invalidate()
-        self.set_busy(True)
-        self.stop.clear()
-        self.cancel.configure(state="normal")
-
-        def job():
-            try:
-                self.q.put(
-                    (
-                        "complete",
-                        recover(
-                            self.adb,
-                            b,
-                            path,
-                            lambda x: self.q.put(("log", x)),
-                            lambda n, t: self.q.put(("progress", (n, t))),
-                            self.stop.is_set,
-                            layout=("media" if layout == "resume" else layout),
-                        ),
-                    )
-                )
-            except Exception as e:
-                self.q.put(("error", str(e)))
-
-        threading.Thread(target=job, daemon=True).start()
+    # ------------------------------------------------------------ personal data
 
     def structured_dialog(self):
-        if self.busy or self.scanning:
+        if not self.ready_for(self.structured_dialog):
             return
-        a, b = self.labels.get(self.source.get()), self.labels.get(self.target.get())
-        if not a or not b or a == b:
-            messagebox.showerror("Select phones", "Choose two different ready devices.", parent=self.root)
+        a, b = self.pair()
+        if not a:
+            error(self.window, "Choose phones", "Choose two different ready phones.")
             return
-        w = tk.Toplevel(self.root)
-        w.title("Personal data and app backups")
-        w.geometry("760x500")
-        w.transient(self.root)
-        w.grab_set()
-        ttk.Label(
-            w,
-            text="Export on the source first, then copy and verify the backup over USB. Import on the destination yourself. No database is changed by the desktop app.",
-            wraplength=680,
-        ).pack(padx=12, pady=10, anchor="w")
+        win, box = _dialog(self.window, "Contacts, messages and app backups", 760)
+        box.append(
+            label(
+                "Export on the old phone first; TRANSLTR then copies the export over USB and checks it. You import it on "
+                "the new phone yourself. TRANSLTR never changes either phone's databases."
+            )
+        )
         keys = [k for k in ADAPTERS if not k.startswith("companion_")]
-        combo = ttk.Combobox(w, values=[ADAPTERS[k].label for k in keys], state="readonly", width=48)
-        combo.pack(anchor="w", padx=12)
-        instruction = tk.StringVar()
-        label = ttk.Label(w, textvariable=instruction, wraplength=680, justify="left")
-        label.pack(anchor="w", padx=12, pady=14)
+        choice = Gtk.DropDown.new_from_strings([ADAPTERS[k].label for k in keys])
+        choice.set_halign(Gtk.Align.START)
+        box.append(choice)
+        instruction = label("")
+        instruction.set_selectable(True)
+        box.append(instruction)
 
-        def update(_=None):
-            adapter = ADAPTERS[keys[combo.current()]]
-            instruction.set(
-                "SOURCE: "
+        def update(*_):
+            adapter = ADAPTERS[keys[choice.get_selected()]]
+            instruction.set_text(
+                "On the old phone: "
                 + adapter.export
-                + "\n\nDESTINATION: "
+                + "\n\nOn the new phone: "
                 + adapter.restore
-                + "\n\nDocumentation: "
+                + "\n\nMore help: "
                 + adapter.upstream
             )
 
-        combo.current(0)
-        combo.bind("<<ComboboxSelected>>", update)
+        choice.connect("notify::selected", update)
         update()
 
         def find():
-            index = combo.current()
-            if not 0 <= index < len(keys):
-                messagebox.showerror("Select data type", "Choose a supported data category.", parent=w)
-                return
-            key = keys[index]
-            w.destroy()
+            key = keys[choice.get_selected()]
+            win.destroy()
+            self.data_dialog = None
             self.invalidate()
             self.set_busy(True)
 
@@ -847,54 +1057,56 @@ class App:
                 except Exception as e:
                     self.q.put(("error", str(e)))
 
-            threading.Thread(target=job, daemon=True).start()
+            run_in_background(job)
 
-        ttk.Button(w, text="Find exports in source Download", command=find).pack(anchor="w", padx=12, pady=6)
-        ttk.Button(
-            w, text="Compare pre/post-import SMS/MMS backups", command=lambda: self.compare_message_dialog(w)
-        ).pack(anchor="w", padx=12, pady=6)
-        ttk.Button(
-            w,
-            text="Compare pre/post-import contacts, calendar or calls",
-            command=lambda: self.compare_personal_dialog(w, keys[combo.current()]),
-        ).pack(anchor="w", padx=12, pady=6)
-        ttk.Button(
-            w,
-            text="WhatsApp migration instructions",
-            command=lambda: messagebox.showinfo(
-                "WhatsApp — separate migration",
-                "Use WhatsApp’s built-in Android-to-Android chat transfer on the old phone and scan the QR code on the new phone. Follow WhatsApp’s setup and permission prompts. This desktop app does not read or restore WhatsApp databases. Keep the old phone intact until chats and media are checked.\n\nhttps://faq.whatsapp.com/209942271778103/",
-                parent=w,
+        find_button = button("Find exports in the old phone's Download folder", find, "suggested-action")
+        compare_messages_button = button(
+            "Compare SMS/MMS exports from before and after importing",
+            lambda: self.compare_message_dialog(win),
+        )
+        compare_personal_button = button(
+            "Compare contacts, calendar or call exports from before and after importing",
+            lambda: self.compare_personal_dialog(win, keys[choice.get_selected()]),
+        )
+        whatsapp = button(
+            "WhatsApp",
+            lambda: inform(
+                win,
+                "WhatsApp — its own transfer",
+                "Use WhatsApp’s built-in Android-to-Android chat transfer: start it on the old phone and scan the "
+                "QR code on the new one. TRANSLTR does not read or restore WhatsApp data. Keep the old phone until "
+                "your chats and media are on the new one.\n\nhttps://faq.whatsapp.com/209942271778103/",
             ),
-        ).pack(anchor="w", padx=12)
+        )
+        for w in (find_button, compare_messages_button, compare_personal_button, whatsapp):
+            w.set_halign(Gtk.Align.START)
+            box.append(w)
+        self.data_dialog = SimpleNamespace(
+            window=win,
+            choice=choice,
+            keys=keys,
+            find=find_button,
+            compare_messages=compare_messages_button,
+            compare_personal=compare_personal_button,
+        )
+        win.present()
 
     def compare_personal_dialog(self, w, key):
         if key not in ("contacts", "calendar", "calls"):
-            messagebox.showinfo(
-                "Select data type",
-                "Select contacts, calendar or call history in the dropdown first.",
-                parent=w,
-            )
+            inform(w, "Choose a data type", "Choose contacts, calendar or call history in the list first.")
             return
-        before = filedialog.askopenfilename(
-            parent=w, initialdir=self.parent.get(), title="Choose original source export"
-        )
+        before = pick_file(w, "Choose the original export from the old phone", self.parent.get())
+        before = before and self.checked_path(before)
         if not before:
             return
-        before = self.checked_path(before)
-        if not before:
-            return
-        after = filedialog.askopenfilename(
-            parent=w, initialdir=self.parent.get(), title="Choose fresh export after importing on destination"
-        )
-        if not after:
-            return
-        after = self.checked_path(after)
+        after = pick_file(w, "Choose a fresh export made on the new phone after importing", self.parent.get())
+        after = after and self.checked_path(after)
         if not after:
             return
         w.destroy()
+        self.data_dialog = None
         self.set_busy(True)
-        self.summary.set("Comparing local export records…")
+        self.summary.set("Comparing the exports…")
 
         def job():
             try:
@@ -902,41 +1114,29 @@ class App:
             except Exception as e:
                 self.q.put(("error", str(e)))
 
-        threading.Thread(target=job, daemon=True).start()
+        run_in_background(job)
 
     def compare_message_dialog(self, w):
-        before = filedialog.askopenfilename(
-            parent=w,
-            initialdir=self.parent.get(),
-            title="Choose source message archive",
-            filetypes=[("ZIP archives", "*.zip")],
-        )
+        zips = ("ZIP archives", ["*.zip"])
+        before = pick_file(w, "Choose the message export from the old phone", self.parent.get(), zips)
+        before = before and self.checked_path(before)
         if not before:
             return
-        before = self.checked_path(before)
-        if not before:
-            return
-        after = filedialog.askopenfilename(
-            parent=w,
-            initialdir=self.parent.get(),
-            title="Choose freshly exported destination message archive",
-            filetypes=[("ZIP archives", "*.zip")],
-        )
-        if not after:
-            return
-        after = self.checked_path(after)
+        after = pick_file(w, "Choose a fresh message export made on the new phone", self.parent.get(), zips)
+        after = after and self.checked_path(after)
         if not after:
             return
         if Path(before).resolve() == Path(after).resolve():
-            messagebox.showerror(
-                "Choose distinct backups",
-                "Select a fresh export from the destination, not the original backup.",
-                parent=w,
+            error(
+                w,
+                "Choose two different exports",
+                "Choose a fresh export from the new phone, not the original.",
             )
             return
         w.destroy()
+        self.data_dialog = None
         self.set_busy(True)
-        self.summary.set("Comparing local message archives…")
+        self.summary.set("Comparing the message exports…")
 
         def job():
             try:
@@ -944,355 +1144,405 @@ class App:
             except Exception as e:
                 self.q.put(("error", str(e)))
 
-        threading.Thread(target=job, daemon=True).start()
+        run_in_background(job)
 
     def choose_export(self, a, b, key, names):
         self.set_busy(False)
         if not names:
-            messagebox.showinfo(
-                "No matching exports",
-                "No matching files in the source internal Download folder. Finish the export on the phone, then try again.",
-                parent=self.root,
+            inform(
+                self.window,
+                "No exports found",
+                "No matching files in the old phone's Download folder. Finish the export on the phone, then try again.",
             )
             return
-        w = tk.Toplevel(self.root)
-        w.title("Select a source export")
-        w.geometry("700x420")
-        w.transient(self.root)
-        w.grab_set()
-        ttk.Label(
-            w,
-            text=ADAPTERS[key].label
-            + " — select the exact export you created. The list is filtered by file extension, not provenance.",
-            wraplength=650,
-        ).pack(padx=12, pady=10)
-        lb = tk.Listbox(w, exportselection=False)
-        lb.pack(fill="both", expand=True, padx=12)
+        win, box = _dialog(self.window, "Choose the export", 700)
+        win.set_default_size(700, 440)
+        box.append(
+            label(
+                ADAPTERS[key].label
+                + ": choose the export you made. The list only matches file types, so check the name."
+            )
+        )
+        # Radio buttons, not list selection: nothing is chosen until the user picks one.
+        listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        listbox.add_css_class("boxed-list")
+        listbox.connect("row-activated", lambda _l, row: row.check.set_active(True))
+        group = None
         for name in names:
-            lb.insert("end", name)
+            row = Gtk.ListBoxRow(activatable=True)
+            row.export = name
+            row.check = Gtk.CheckButton(label=name)
+            if group:
+                row.check.set_group(group)
+            group = group or row.check
+            row.set_child(row.check)
+            listbox.append(row)
+        scroller = Gtk.ScrolledWindow(vexpand=True)
+        scroller.set_child(listbox)
+        box.append(scroller)
 
         def submit():
-            if not lb.curselection():
+            row = next((r for r in list_rows(listbox) if r.check.get_active()), None)
+            if row is None:
                 return
-            name = names[lb.curselection()[0]]
-            if not messagebox.askyesno(
-                "Confirm export copy",
-                f"Copy {name} FROM {a} TO {b}? A private local backup is retained; import is a separate action. No existing files are replaced.",
-                parent=w,
+            name = row.export
+            if not confirm(
+                win,
+                "Copy this export?",
+                f"Copy {name} to the new phone? A private copy stays in your vault; you import it on the phone "
+                "afterwards. Nothing already there is replaced.",
             ):
                 return
             parent = self.checked_path(self.parent.get())
             if not parent:
                 return
-            w.destroy()
-            self.set_busy(True)
-            self.stop.clear()
-            self.cancel.configure(state="normal")
+            win.destroy()
+            self.export_chooser = None
+            self.begin("Copying the export…")
 
             def job():
                 try:
-                    self.q.put(
-                        (
-                            "exportdone",
-                            transfer_export(
-                                self.adb,
-                                a,
-                                b,
-                                key,
-                                name,
-                                parent,
-                                lambda x: self.q.put(("log", x)),
-                                lambda n, t: self.q.put(("progress", (n, t))),
-                                self.stop.is_set,
-                            ),
-                        )
+                    result = transfer_export(
+                        self.adb,
+                        a,
+                        b,
+                        key,
+                        name,
+                        parent,
+                        lambda x: self.q.put(("log", x)),
+                        lambda n, t: self.q.put(("progress", (n, t))),
+                        self.stop.is_set,
                     )
+                    self.q.put(("exportdone", result))
                 except Exception as e:
                     self.q.put(("error", str(e)))
 
-            threading.Thread(target=job, daemon=True).start()
+            run_in_background(job)
 
-        ttk.Button(w, text="Copy and verify selected export", command=submit).pack(pady=10)
+        copy = button("Copy and check this export", submit, "suggested-action")
+        copy.set_halign(Gtk.Align.END)
+        box.append(copy)
+        self.export_chooser = SimpleNamespace(window=win, list=listbox, copy=copy)
+        win.present()
+
+    # ------------------------------------------------------------ advanced recovery
+
+    def restore_backup(self):
+        if not self.ready_for(self.restore_backup):
+            return
+        b = self.labels.get(self.target.get())
+        if not b:
+            error(self.window, "Choose the new phone", "Choose a ready destination phone.")
+            return
+        path = pick_folder(self.window, "Choose a complete TRANSLTR backup", self.parent.get())
+        path = path and self.checked_path(path)
+        if not path:
+            return
+        layout = self.layout.get()
+        location = (
+            "new folders inside its usual folders"
+            if layout in ("media", "resume")
+            else "one new Download folder"
+        )
+        if not confirm(
+            self.window,
+            "Restore this backup?",
+            f"Restore the backup to {b}, into {location}? Earlier partial copies are left alone.",
+        ):
+            return
+        self.invalidate()
+        self.begin("Restoring the backup…")
+
+        def job():
+            try:
+                result = recover(
+                    self.adb,
+                    b,
+                    path,
+                    lambda x: self.q.put(("log", x)),
+                    lambda n, t: self.q.put(("progress", (n, t))),
+                    self.stop.is_set,
+                    layout=("media" if layout == "resume" else layout),
+                )
+                self.q.put(("complete", result))
+            except Exception as e:
+                self.q.put(("error", str(e)))
+
+        run_in_background(job)
 
     def source_resume_dialog(self):
-        if self.busy or self.scanning:
+        if not self.ready_for(self.source_resume_dialog):
             return
         a = self.labels.get(self.source.get())
         if not a:
-            messagebox.showerror("Select source", "Select the original source phone.", parent=self.root)
+            error(self.window, "Choose the old phone", "Choose the phone the backup came from.")
             return
-        path = filedialog.askdirectory(
-            parent=self.root, title="Choose interrupted source backup directory", initialdir=self.parent.get()
-        )
+        path = pick_folder(self.window, "Choose the unfinished backup folder", self.parent.get())
+        path = path and self.checked_path(path)
         if not path:
             return
-        path = self.checked_path(path)
-        if not path:
-            return
-        if not messagebox.askyesno(
-            "Resume backup",
-            f"Read-only backup from {a} into {path}? No destination writes will occur.",
-            parent=self.root,
+        if not confirm(
+            self.window,
+            "Resume the backup?",
+            f"Carry on backing up from {a} into {path}? This only reads from the phone.",
         ):
             return
         expected = identity(next(d for d in self.devices if d.serial == a))
         options = self.recovery_options()
         self.invalidate()
-        self.set_busy(True)
-        self.stop.clear()
-        self.cancel.configure(state="normal")
+        self.begin("Resuming the backup…")
 
         def job():
             try:
-                self.q.put(
-                    (
-                        "backupdone",
-                        journalled(
-                            lambda session, created: source_backup(
-                                self.adb,
-                                a,
-                                Path(path).parent,
-                                session=session,
-                                report=lambda x: self.q.put(("log", x)),
-                                progress=lambda n, t: self.q.put(("progress", (n, t))),
-                                stop=self.stop.is_set,
-                                telemetry=lambda x: self.q.put(("telemetry", x)),
-                                on_created=created,
-                            ),
-                            self.adb,
-                            expected,
-                            session=path,
-                            **options,
-                        ),
-                    )
+                result = journalled(
+                    lambda session, created: source_backup(
+                        self.adb,
+                        a,
+                        Path(path).parent,
+                        session=session,
+                        report=lambda x: self.q.put(("log", x)),
+                        progress=lambda n, t: self.q.put(("progress", (n, t))),
+                        stop=self.stop.is_set,
+                        telemetry=lambda x: self.q.put(("telemetry", x)),
+                        on_created=created,
+                    ),
+                    self.adb,
+                    expected,
+                    session=path,
+                    **options,
                 )
+                self.q.put(("backupdone", result))
             except Exception as e:
                 self.q.put(("error", str(e)))
 
-        threading.Thread(target=job, daemon=True).start()
+        run_in_background(job)
 
     def resume_dialog(self):
-        if self.busy or self.scanning:
+        if not self.ready_for(self.resume_dialog):
             return
         b = self.labels.get(self.target.get())
         if not b:
-            messagebox.showerror("Select destination", "Select a ready destination phone.", parent=self.root)
+            error(self.window, "Choose the new phone", "Choose a ready destination phone.")
             return
-        path = filedialog.askdirectory(
-            parent=self.root, title="Choose verified local TRANSLTR backup", initialdir=self.parent.get()
-        )
+        path = pick_folder(self.window, "Choose a checked TRANSLTR backup", self.parent.get())
+        path = path and self.checked_path(path)
         if not path:
             return
-        path = self.checked_path(path)
-        if not path:
-            return
-        mode = messagebox.askyesnocancel(
-            "Resumable restore",
-            "Start a new resumable restore?\nYes: new import folders and journal.\nNo: resume an existing journal.\nCancel: do nothing.",
-            parent=self.root,
+        mode = choose3(
+            self.window,
+            "Restore",
+            "Start a new restore of this backup, or continue an earlier one?",
+            yes="New restore",
+            no="Continue earlier",
         )
         if mode is None:
             return
         journal = None
         if not mode:
-            journal = filedialog.askopenfilename(
-                parent=self.root,
-                initialdir=path,
-                title="Select resume journal",
-                filetypes=[("Resume journals", "resume-*.json")],
+            journal = pick_file(
+                self.window,
+                "Choose the restore journal (resume-….json)",
+                path,
+                ("Restore journals", ["resume-*.json"]),
             )
+            journal = journal and self.checked_path(journal)
             if not journal:
                 return
-            journal = self.checked_path(journal)
-            if not journal:
-                return
-        if not messagebox.askyesno(
-            "Confirm resumable restore",
-            f"Restore to {b} using standard media folders? Existing files in the session are hashed before reuse; conflicts stop the transfer. Interrupted files resume from a verified byte offset; conflicting partials are retained.",
-            parent=self.root,
+        if not confirm(
+            self.window,
+            "Restore to the new phone?",
+            f"Restore to {b}? Files already there are checked against the backup first; any difference stops the restore.",
         ):
             return
         expected = identity(next(d for d in self.devices if d.serial == b))
         options = self.recovery_options()
         self.invalidate()
-        self.set_busy(True)
-        self.stop.clear()
-        self.cancel.configure(state="normal")
+        self.begin("Restoring…")
 
         def job():
             try:
-                self.q.put(
-                    (
-                        "resumedone",
-                        journalled(
-                            lambda session, created: resume_restore(
-                                self.adb,
-                                b,
-                                path,
-                                session,
-                                lambda x: self.q.put(("log", x)),
-                                lambda n, t: self.q.put(("progress", (n, t))),
-                                self.stop.is_set,
-                                lambda data: self.q.put(("telemetry", data)),
-                                on_created=created,
-                            ),
-                            self.adb,
-                            expected,
-                            session=journal,
-                            **options,
-                        ),
-                    )
+                result = journalled(
+                    lambda session, created: resume_restore(
+                        self.adb,
+                        b,
+                        path,
+                        session,
+                        lambda x: self.q.put(("log", x)),
+                        lambda n, t: self.q.put(("progress", (n, t))),
+                        self.stop.is_set,
+                        lambda data: self.q.put(("telemetry", data)),
+                        on_created=created,
+                    ),
+                    self.adb,
+                    expected,
+                    session=journal,
+                    **options,
                 )
+                self.q.put(("resumedone", result))
             except Exception as e:
                 self.q.put(("error", str(e)))
 
-        threading.Thread(target=job, daemon=True).start()
+        run_in_background(job)
+
+    # ------------------------------------------------------------ stop, close, events
 
     def request_stop(self):
         self.stop.set()
-        self.cancel.configure(state="disabled")
-        self.logline("Stop requested. Current ADB operation must finish first.")
+        self.cancel.set_sensitive(False)
+        self.logline("Stopping after the current step…")
 
-    def close(self):
+    def on_close(self, *_):
+        """Returning True keeps the window open."""
         if self.busy:
-            messagebox.showinfo(
-                "Operation in progress",
-                "Stop after the current operation and wait for it to finish before closing.",
-                parent=self.root,
-            )
-        else:
-            if self.vault:
-                try:
-                    self.vault.close()
-                except (VaultError, OSError) as e:
-                    messagebox.showerror("Vault could not lock", str(e), parent=self.root)
-                    return
-            self.root.destroy()
+            inform(self.window, "Still working", "Press Stop and wait for it to finish before closing.")
+            return True
+        if self.vault:
+            try:
+                self.vault.close()
+            except (VaultError, OSError) as e:
+                error(self.window, "The vault could not be locked", str(e))
+                return True
+        return False
+
+    def finish(self, summary):
+        self.set_busy(False)
+        self.invalidate()
+        self.summary.set(summary)
+        self.after(100, self.scan)
 
     def poll(self):
         try:
             while True:
                 kind, value = self.q.get_nowait()
-                if kind in ("devices", "scanerror"):
-                    self.scanning = False
-                    self.refresh.configure(state="normal")
-                    if kind == "devices":
-                        self.update_devices(value)
-                    else:
-                        self.update_devices([])
-                        self.status.set(value)
-                    self.root.after(3500, self.scan)
-                elif kind == "log":
-                    self.logline(value)
-                elif kind == "progress":
-                    self.progress.configure(value=min(100, 100 * value[0] / max(1, value[1])))
-                elif kind == "telemetry":
-                    left = "" if not value["eta"] else f" · about {duration(value['eta'])} left"
-                    self.transfer_status.set(
-                        f"{gib(value['bytes'])} of {gib(value['total'])} · {value['rate'] / 1024**2:.1f} MiB/s{left}"
-                    )
-                elif kind == "phase":
-                    self.phase.set(value)
-                elif kind == "notincluded":
-                    self.logline(
-                        f"{value} file(s) arrived on the source during the backup and were not included. "
-                        "Run another transfer later to bring them across."
-                    )
-                elif kind == "appchoices":
-                    self.choose_apps(*value)
-                elif kind == "exportchoices":
-                    self.choose_export(*value)
-                elif kind == "backupdone":
-                    self.set_busy(False)
-                    self.invalidate()
-                    self.transfer_status.set("Source backup verified.")
-                    self.summary.set(
-                        f'Verified {value["files"]} source files. Use Resumable file restore to copy to destination.'
-                    )
-                    self.logline("Local backup: " + value["backup"])
-                    self.root.after(100, self.scan)
-                elif kind == "resumedone":
-                    self.set_busy(False)
-                    self.transfer_status.set("Verification complete.")
-                    self.phase.set("Done")
-                    self.progress.configure(value=100)
-                    self.invalidate()
-                    self.summary.set(
-                        f'Verified {value["files"]} files; {value["reused"]} reused; {value["newly_copied"]} copied.\n'
-                        f'Every file on the new phone matches the original. Look for the folders named {value["destination"].split(" / ")[-1]} '
-                        "in Camera (DCIM), Music and the other folders you chose."
-                    )
-                    self.logline("Resume journal: " + value["journal"])
-                    self.root.after(100, self.scan)
-                elif kind == "personalcompare":
-                    self.set_busy(False)
-                    self.invalidate()
-                    self.summary.set(
-                        f'Export comparison ({value["kind"]}): {value["matching"]} matching, {value["missing"]} unmatched source, {value["additional"]} unmatched destination. See scope in log.'
-                    )
-                    self.logline(value["scope"])
-                    self.root.after(100, self.scan)
-                elif kind == "messagecompare":
-                    self.set_busy(False)
-                    self.invalidate()
-                    self.summary.set(
-                        f'Message comparison: {value["matching"]} matching, {value["missing"]} missing, {value["additional"]} additional. Selected fields only.'
-                    )
-                    self.logline(value["scope"])
-                    self.root.after(100, self.scan)
-                elif kind == "exportdone":
-                    self.set_busy(False)
-                    self.invalidate()
-                    self.summary.set("Export file verified. Import on the destination is still pending.")
-                    self.logline("Destination: " + value["destination"])
-                    self.logline("Local backup: " + value["backup"])
-                    self.logline(ADAPTERS[value["adapter"]].restore)
-                    self.root.after(100, self.scan)
-                elif kind == "appdone":
-                    self.set_busy(False)
-                    self.invalidate()
-                    counts = {
-                        k: sum(x["status"] == k for x in value["results"].values())
-                        for k in ("installed", "skipped", "failed", "not attempted")
-                    }
-                    self.summary.set("Apps: " + ", ".join(f"{v} {k}" for k, v in counts.items()))
-                    self.logline("APK backup and results: " + value["backup"])
-                    self.root.after(100, self.scan)
-                elif kind == "plan":
-                    self.set_busy(False)
-                    self.plan = value
-                    self.go.configure(state="normal")
-                    self.phase.set("")
-                    self.summary.set(
-                        f'{gib(value.size)} estimated · PC: {gib(value.host_free)} free (needs {gib(value.host_needed)}) · Phone: {gib(value.target_free)} free. Missing folders: {", ".join(value.missing) or "none"}.'
-                    )
-                    self.logline(f"Preflight passed: {value.source.label} → {value.target.label}.")
-                    if self.auto_start:
-                        self.auto_start = False
-                        self.start()
-                    else:
-                        self.root.after(3500, self.scan)
-                elif kind == "complete":
-                    self.set_busy(False)
-                    self.invalidate()
-                    self.summary.set(f'Verified {value["files"]} files. Destination: {value["destination"]}')
-                    self.logline(f'Local backup retained: {value["backup"]}')
-                    self.root.after(100, self.scan)
-                elif kind == "error":
-                    self.set_busy(False)
-                    self.auto_start = False
-                    self.transfer_status.set("Stopped or failed; see log.")
-                    self.phase.set("Stopped")
-                    self.invalidate()
-                    self.summary.set(
-                        "Stopped. Nothing is lost: press Transfer again to carry on from where it stopped. "
-                        "The details below say why it stopped."
-                    )
-                    self.logline(value)
-                    self.root.after(100, self.scan)
+                self.handle(kind, value)
         except queue.Empty:
             pass
-        self.root.after(100, self.poll)
+        return True
+
+    def handle(self, kind, value):
+        if kind in ("devices", "scanerror"):
+            self.scanning = False
+            self.refresh.set_sensitive(not self.busy)
+            if kind == "devices":
+                self.update_devices(value)
+            else:
+                self.update_devices([])
+                self.status.set(value)
+            self.after(3500, self.scan)
+        elif kind == "log":
+            self.logline(value)
+        elif kind == "progress":
+            self.progress.set_fraction(min(1.0, value[0] / max(1, value[1])))
+        elif kind == "telemetry":
+            left = "" if not value["eta"] else f" · about {duration(value['eta'])} left"
+            self.transfer_status.set(
+                f"{gib(value['bytes'])} of {gib(value['total'])} · {value['rate'] / 1024**2:.1f} MiB/s{left}"
+            )
+        elif kind == "phase":
+            self.phase.set(value)
+        elif kind == "notincluded":
+            self.logline(
+                f"{value} file(s) arrived on the source during the backup and were not included. "
+                "Run another transfer later to bring them across."
+            )
+        elif kind == "appchoices":
+            self.choose_apps(*value)
+        elif kind == "exportchoices":
+            self.choose_export(*value)
+        elif kind == "backupdone":
+            self.transfer_status.set("Source backup verified.")
+            self.logline("Local backup: " + value["backup"])
+            self.finish(
+                f'Verified {value["files"]} source files. Use Resume a restore to copy them to the new phone.'
+            )
+        elif kind == "resumedone":
+            self.transfer_status.set("Verification complete.")
+            self.phase.set("Done")
+            self.progress.set_fraction(1.0)
+            self.logline("Resume journal: " + value["journal"])
+            self.finish(
+                f'Verified {value["files"]} files; {value["reused"]} reused; {value["newly_copied"]} copied.\n'
+                "Every file on the new phone matches the original. Look for the folders named "
+                f'{value["destination"].split(" / ")[-1]} in Camera (DCIM), Music and the other folders you chose.'
+            )
+        elif kind == "personalcompare":
+            self.logline(value["scope"])
+            self.finish(
+                f'Export comparison ({value["kind"]}): {value["matching"]} matching, {value["missing"]} unmatched source, '
+                f'{value["additional"]} unmatched destination. See the details below for what was compared.'
+            )
+        elif kind == "messagecompare":
+            self.logline(value["scope"])
+            self.finish(
+                f'Message comparison: {value["matching"]} matching, {value["missing"]} missing, '
+                f'{value["additional"]} additional. Selected fields only.'
+            )
+        elif kind == "exportdone":
+            self.logline("Destination: " + value["destination"])
+            self.logline("Local backup: " + value["backup"])
+            self.logline(ADAPTERS[value["adapter"]].restore)
+            self.finish("Export copied and checked. Now import it on the new phone.")
+        elif kind == "appdone":
+            counts = {
+                k: sum(x["status"] == k for x in value["results"].values())
+                for k in ("installed", "skipped", "failed", "not attempted")
+            }
+            self.logline("APK backup and results: " + value["backup"])
+            self.finish("Apps: " + ", ".join(f"{v} {k}" for k, v in counts.items()))
+        elif kind == "plan":
+            self.set_busy(False)
+            self.plan = value
+            self.go.set_sensitive(True)
+            self.phase.set("")
+            self.summary.set(
+                f"About {gib(value.size)} to copy · this computer has {gib(value.host_free)} free "
+                f"(needs {gib(value.host_needed)}) · new phone has {gib(value.target_free)} free. "
+                f'Folders not on the old phone: {", ".join(value.missing) or "none"}.'
+            )
+            self.logline(f"Checked: {value.source.label} → {value.target.label}.")
+            if self.auto_start:
+                self.auto_start = False
+                self.start()
+            else:
+                self.after(3500, self.scan)
+        elif kind == "complete":
+            self.logline(f'Local backup kept: {value["backup"]}')
+            self.finish(f'Verified {value["files"]} files. Destination: {value["destination"]}')
+        elif kind == "error":
+            self.auto_start = False
+            self.transfer_status.set("Stopped or failed; see the details below.")
+            self.phase.set("Stopped")
+            self.logline(value)
+            self.finish(
+                "Stopped. Nothing is lost: press Transfer again to carry on from where it stopped. "
+                "The details below say why it stopped."
+            )
+
+
+CSS = b"""
+.app-title { font-size: 22pt; font-weight: 800; }
+.section { font-weight: 700; font-size: 12pt; margin-top: 4px; }
+.phase { font-weight: 700; font-size: 13pt; }
+.transfer { font-size: 14pt; font-weight: 700; padding: 10px 36px; }
+.card { padding: 12px; border-radius: 10px; background-color: alpha(currentColor, 0.045); }
+"""
+
+
+def install_css():
+    display = Gdk.Display.get_default()
+    if display is None or getattr(install_css, "done", False):
+        return
+    # Dark by default: easier on the eyes for a long transfer.
+    settings = Gtk.Settings.get_default()
+    if settings is not None:
+        settings.set_property("gtk-application-prefer-dark-theme", True)
+    provider = Gtk.CssProvider()
+    provider.load_from_data(CSS, -1)
+    Gtk.StyleContext.add_provider_for_display(display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    install_css.done = True
+
+
+# ---------------------------------------------------------------- start-up
 
 
 def config_file():
@@ -1318,20 +1568,17 @@ def remember_vault(folder):
         pass
 
 
-def ask_passphrase(root, title, prompt):
-    return simpledialog.askstring(title, prompt, show="*", parent=root)
-
-
-def open_vault(root):
+def open_vault(parent=None):
     """Unlock the remembered vault, or create or choose one. None means the user gave up."""
     folder = remembered_vault()
     create = False
     if folder is None:
-        choice = messagebox.askyesnocancel(
+        choice = choose3(
+            parent,
             "Encrypted backups",
-            "TRANSLTR keeps the backup of your phone in an encrypted vault on this computer.\n\n"
-            "Yes: create a new vault.\nNo: open a vault you already have.\nCancel: exit.",
-            parent=root,
+            "TRANSLTR keeps the backup of your phone in an encrypted vault on this computer.",
+            yes="Create a new vault",
+            no="Open my vault",
         )
         if choice is None:
             return None
@@ -1340,48 +1587,48 @@ def open_vault(root):
         if (
             create
             and not default.exists()
-            and messagebox.askyesno(
+            and confirm(
+                parent,
                 "New vault",
                 f"Create the vault in {default}?\n\nChoose No to pick another empty folder.",
-                parent=root,
             )
         ):
             folder = default
         else:
-            picked = filedialog.askdirectory(
-                parent=root,
-                initialdir=str(Path.home()),
-                title=(
+            picked = pick_folder(
+                parent,
+                (
                     "Choose an empty folder for the vault (not a cloud-synced folder)"
                     if create
                     else "Choose your TRANSLTR vault folder"
                 ),
+                Path.home(),
             )
             if not picked:
                 return None
             folder = Path(picked)
-    for attempt in range(3):
+    for _attempt in range(3):
         if create:
-            password = ask_passphrase(
-                root,
+            password = ask_secret(
+                parent,
                 "New vault passphrase",
-                "Choose a passphrase of at least 12 characters (several words work well).\n"
-                "It is never stored. If you lose it, the backup cannot be opened.",
+                "Choose a passphrase of at least 12 characters (several words work well). It is never stored. "
+                "If you lose it, the backup cannot be opened.",
             )
-            if password is not None and password != ask_passphrase(
-                root, "Confirm passphrase", "Type it again:"
+            if password is not None and password != ask_secret(
+                parent, "Confirm passphrase", "Type it again:"
             ):
-                messagebox.showerror("Vault", "The passphrases do not match. Try again.", parent=root)
+                error(parent, "Vault", "The passphrases do not match. Try again.")
                 continue
         else:
-            password = ask_passphrase(root, "Unlock vault", f"Passphrase for the vault in {folder}:")
+            password = ask_secret(parent, "Unlock vault", f"Passphrase for the vault in {folder}:")
         if password is None:
             return None
         vault = Vault(folder)
         try:
             vault.open(password, create)
         except (VaultError, OSError) as e:
-            messagebox.showerror("Vault not opened", str(e), parent=root)
+            error(parent, "Vault not opened", str(e))
             continue
         finally:
             del password
@@ -1391,40 +1638,42 @@ def open_vault(root):
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="TRANSLTR — local Android migration; encrypted workspace by default"
-    )
+    parser = argparse.ArgumentParser(description="TRANSLTR — move an Android phone to a new one over USB")
     parser.add_argument(
         "--unencrypted",
         action="store_true",
-        help="Explicitly opt out of managed encryption (e.g. already encrypted filesystem)",
+        help="Keep backups unencrypted (only if the disk is already encrypted)",
     )
     args = parser.parse_args()
     os.umask(0o077)
-    root = tk.Tk()
-    root.withdraw()
-    vault = None
-    if not args.unencrypted:
-        vault = open_vault(root)
-        if vault is None:
-            root.destroy()
-            return 0
-    else:
-        if not messagebox.askyesno(
-            "Unmanaged backup storage",
-            "This mode does not encrypt backups. Use only if you accept this or have an independently encrypted filesystem. Continue?",
-            parent=root,
+    GLib.set_prgname("transltr")
+    application = Gtk.Application(application_id=APP_ID, flags=Gio.ApplicationFlags.NON_UNIQUE)
+    state = {}
+
+    def activate(app):
+        vault = None
+        if not args.unencrypted:
+            vault = open_vault()
+            if vault is None:
+                return
+        elif not confirm(
+            None,
+            "Backups will not be encrypted",
+            "Only use this if this computer's disk is already encrypted. Continue?",
         ):
-            root.destroy()
-            return 0
+            return
+        window = Gtk.ApplicationWindow(application=app)
+        state["app"] = App(window, vault=vault)
+        state["vault"] = vault
+        window.present()
+
+    application.connect("activate", activate)
     try:
-        App(root, vault=vault)
-        root.deiconify()
-        root.mainloop()
+        return application.run([sys.argv[0]])
     finally:
+        vault = state.get("vault")
         if vault and vault.mount is not None:
             vault.close()
-    return 0
 
 
 if __name__ == "__main__":

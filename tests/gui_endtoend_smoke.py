@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+from gtkhelp import wait, window  # also sets up GTK for testing
+
 """The real GUI and ADB wrapper against fake phones running Android's shell.
 
 Needs a display (or xvfb-run) and the tools listed in tests/fakephone.
 """
 
-import sys, pathlib
-
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import hashlib, os, tempfile, time, tkinter as tk
+import hashlib
+import os
+import tempfile
 from pathlib import Path
 from unittest.mock import patch
 from desktop import App, CHECKLIST
@@ -18,16 +18,6 @@ from fakephone import FakePhones, available
 if not available():
     print("SKIPPED: needs mksh, toybox and unshare")
     raise SystemExit(0)
-
-
-def wait(root, condition, limit=120):
-    end = time.monotonic() + limit
-    while not condition():
-        root.update()
-        time.sleep(0.05)
-        if time.monotonic() > end:
-            raise AssertionError("GUI timeout")
-    root.update()
 
 
 with tempfile.TemporaryDirectory() as t:
@@ -44,22 +34,22 @@ with tempfile.TemporaryDirectory() as t:
         os.utime(cam / name, (1_650_000_000,) * 2)
     vault = t / "vault"
     vault.mkdir()
-    root = tk.Tk()
+    root = window()
     app = App(root, USBADB(str(phones.adb)))
-    wait(root, lambda: len(app.labels) == 2 and not app.scanning)
+    wait(lambda: len(app.labels) == 2 and not app.scanning)
     assert app.labels[app.source.get()] == "R5CX10ABCDE" and app.labels[app.target.get()] == "FP6A00000001"
-    assert "Takeout" in CHECKLIST and str(app.checklist["state"]) == "normal"
+    assert "Takeout" in CHECKLIST and app.checklist.get_sensitive()
     app.parent.set(str(vault))
-    assert app.layout.get() == "resume" and str(app.go["state"]) == "normal"
+    assert app.layout.get() == "resume" and app.go.get_sensitive()
     # One button: check, confirm and transfer. The cable is pulled part-way through.
     phones.set(
         "FP6A00000001", fail_at=phones.get("FP6A00000001")["calls"] + 20, fail_mode="midway", return_after=2
     )
-    with patch("desktop.messagebox.askyesno", return_value=True) as ask:
+    with patch("desktop.confirm", return_value=True) as ask:
         app.transfer()
-        wait(root, lambda: not app.busy and not app.auto_start)
-    assert "Verified 41 files" in app.summary.get(), app.summary.get() + app.log.get("1.0", "end")
-    assert "Same phone ready" in app.log.get("1.0", "end") and app.phase.get() == "Done"
+        wait(lambda: not app.busy and not app.auto_start)
+    assert "Verified 41 files" in app.summary.get(), app.summary.get() + app.log_text()
+    assert "Same phone ready" in app.log_text() and app.phase.get() == "Done"
     assert ask.call_count == 1  # only the confirmation; nothing unfinished to offer
     dest = next(phones.sdcard("FP6A00000001").glob("DCIM/Migration-*/Camera"))
     for name, body in photos.items():
@@ -73,23 +63,30 @@ with tempfile.TemporaryDirectory() as t:
         import shutil
 
         shutil.rmtree(p)
-    wait(root, lambda: not app.scanning)
+    wait(lambda: not app.scanning)
     app.auto_reconnect.set(False)
-    phones.set(
-        "FP6A00000001", fail_at=phones.get("FP6A00000001")["calls"] + 22, fail_mode="midway", return_after=1
-    )
-    with patch("desktop.messagebox.askyesno", return_value=True):
+    real_run = app.adb.run
+
+    def run(*args, **kwargs):  # pull the cable on the first batch copied to the Fairphone
+        if args[0] == "push" and not getattr(run, "done", False):
+            run.done = True
+            calls = phones.get("FP6A00000001")["calls"]
+            phones.set("FP6A00000001", fail_at=calls + 1, fail_mode="midway", return_after=1)
+        return real_run(*args, **kwargs)
+
+    app.adb.run = run
+    with patch("desktop.confirm", return_value=True):
         app.transfer()
-        wait(root, lambda: not app.busy and not app.auto_start)
+        wait(lambda: not app.busy and not app.auto_start)
     assert app.phase.get() == "Stopped", app.phase.get()
     phones.set("FP6A00000001", connected=True, return_after=None)
     app.scan()
-    wait(root, lambda: not app.scanning and len(app.labels) == 2)
+    wait(lambda: not app.scanning and len(app.labels) == 2)
     # ... and pressing Transfer again offers to continue it.
-    with patch("desktop.messagebox.askyesno", return_value=True) as ask:
+    with patch("desktop.confirm", return_value=True) as ask:
         app.transfer()
-        wait(root, lambda: not app.busy)
-    assert "Unfinished transfer" in ask.call_args_list[0].args[0]
+        wait(lambda: not app.busy)
+    assert ask.call_args_list[0].args[1] == "Unfinished transfer"
     assert "reused" in app.summary.get() and "Verified 41 files" in app.summary.get(), app.summary.get()
     assert len(list(vault.glob("Android-migration-*"))) == 2  # continued, not started again
     root.destroy()

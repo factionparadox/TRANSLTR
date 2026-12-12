@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=TRANSLTR
+Comment=Move an Android phone to a new one over USB, with encrypted backups
+Exec=transltr
+Icon=transltr
+Terminal=false
+Categories=Utility;FileTools;GTK;
+StartupNotify=true
+StartupWMClass=transltr

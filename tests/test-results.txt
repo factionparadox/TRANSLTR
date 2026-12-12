@@ -1,3 +1,5 @@
+libEGL warning: DRI3 error: Could not get DRI3 device
+libEGL warning: Ensure your X server supports DRI3 to get accelerated rendering
 test_badging (test_app_metadata.MetadataTests.test_badging) ... ok
 test_fallback (test_app_metadata.MetadataTests.test_fallback) ... ok
 test_icon (test_app_metadata.MetadataTests.test_icon) ... ok
@@ -82,8 +84,8 @@ test_unsafe_archive (test_message_archive.TestMessageArchive.test_unsafe_archive
 test_existing_backup_refused (test_migrate.MigrationTests.test_existing_backup_refused) ... ok
 test_roundtrip_and_missing (test_migrate.MigrationTests.test_roundtrip_and_missing) ... Backing up Music
 Backup complete: 1 files. Absent folders: ['DCIM']
-Restoring into NEW directory /sdcard/Download/Migration-1017a30d5c87 (no existing media overwritten)
-Verified 1 files by SHA-256 read-back. Destination: /sdcard/Download/Migration-1017a30d5c87
+Restoring into NEW directory /sdcard/Download/Migration-599ac5c05658 (no existing media overwritten)
+Verified 1 files by SHA-256 read-back. Destination: /sdcard/Download/Migration-599ac5c05658
 ok
 test_same_device (test_migrate.MigrationTests.test_same_device) ... Backing up Music
 Backup complete: 1 files. Absent folders: []
@@ -153,6 +155,6 @@ test_wrong_passphrase (test_vault_real.RealVault.test_wrong_passphrase) ... ok
 test_create_then_unlock (test_vault_real.StartUp.test_create_then_unlock) ... ok
 
 ----------------------------------------------------------------------
-Ran 145 tests in 555.281s
+Ran 145 tests in 581.274s
 
 OK

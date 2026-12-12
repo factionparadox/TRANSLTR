@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=TRANSLTR
-Comment=Local USB migration with encrypted backups
-Exec=transltr
-Icon=transltr
-Terminal=false
-Categories=Utility;FileTools;
-StartupNotify=true

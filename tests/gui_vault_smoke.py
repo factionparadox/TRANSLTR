@@ -1,11 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+from gtkhelp import wait, window  # also sets up GTK for testing
+
 """Simulated vault guard and GUI transfer; this does not exercise real FUSE."""
 
-import sys, pathlib
-
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import tkinter as tk, tempfile, time
+import tempfile
 from pathlib import Path
 from unittest.mock import patch
 from desktop import App
@@ -28,37 +26,27 @@ class MockVault:
         self.closed = True
 
 
-def wait(root, condition):
-    end = time.monotonic() + 12
-    while not condition():
-        root.update()
-        time.sleep(0.03)
-        if time.monotonic() > end:
-            raise AssertionError("GUI timeout")
-    root.update()
-
-
 with tempfile.TemporaryDirectory() as t:
     t = Path(t)
     data = t / "vault"
     data.mkdir()
     v = MockVault(data)
-    root = tk.Tk()
+    root = window()
     app = App(root, Fake(t), vault=v)
-    wait(root, lambda: len(app.labels) == 2 and not app.scanning)
-    assert str(app.entry["state"]) == "readonly" and str(app.browse["state"]) == "disabled"
-    with patch("desktop.messagebox.showerror") as error:
+    wait(lambda: len(app.labels) == 2 and not app.scanning)
+    assert not app.entry.get_editable() and not app.browse.get_sensitive()
+    with patch("desktop.error") as error:
         assert app.checked_path(t) is None
         error.assert_called_once()
     app.layout.set("media")
     app.preflight()
-    wait(root, lambda: app.plan is not None and not app.busy)
+    wait(lambda: app.plan is not None and not app.busy)
     assert Path(app.plan.parent) == data
-    with patch("desktop.messagebox.askyesno", return_value=True):
+    with patch("desktop.confirm", return_value=True):
         app.start()
-    wait(root, lambda: not app.busy and "Verified 1 files" in app.summary.get())
+    wait(lambda: not app.busy and "Verified 1 files" in app.summary.get())
     assert list(data.glob("Android-migration-*/result.json"))
     assert not list(t.glob("Android-migration-*/result.json"))
-    app.close()
+    app.on_close()
     assert v.closed
 print("Vault GUI smoke passed: simulated vault path confinement, verified transfer and close.")

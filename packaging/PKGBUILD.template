@@ -1,12 +1,12 @@
 pkgname=transltr
-pkgver=0.12.0
+pkgver=0.13.0
 pkgrel=1
 pkgdesc='Local Android USB migration with an encrypted backup workspace'
 arch=('any')
 license=('GPL-3.0-or-later')
 conflicts=('android-migration')
 provides=('android-migration')
-depends=('python>=3.11' 'tk' 'android-tools' 'gocryptfs' 'fuse3')
+depends=('python>=3.11' 'python-gobject' 'gtk4' 'android-tools' 'gocryptfs' 'fuse3')
 optdepends=('android-udev: USB device access rules' 'python-pillow: application icons' 'aapt: optional APK metadata (or install AAPT2 separately)')
 source=("$pkgname-$pkgver.tar.gz")
 sha256sums=('SOURCE_HASH')

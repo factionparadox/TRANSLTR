@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.13.0
+
+- The window is now GTK 4 instead of Tk, in dark mode by default, with the same layout: Phones, What to move, Transfer, and a footer with Apps, Contacts and messages, the Leaving Google checklist and Advanced.
+- Choosing apps uses tick boxes and choosing an export uses radio buttons, so nothing is picked until you pick it.
+- Confirmation dialogs answer to the y and n keys.
+- Fix: pressing Transfer (or any action) while the routine background check for phones was running did nothing. Actions now only wait for a running transfer.
+- The page scrolls on small screens; the footer stays visible.
+- Packages now depend on GTK 4 and PyGObject instead of Tk; the desktop file is named after the app ID.
+
+
 ## 0.12.0
 
 - One **Transfer** button: it checks both phones and free space, asks once, then copies. The old two-step check-then-start flow is gone from the main window.

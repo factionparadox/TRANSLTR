@@ -13,7 +13,7 @@ for f in desktop.py engine.py migrate.py extensions.py structured.py resume.py s
 done
 install -m 755 packaging/transltr "$root/usr/bin/transltr"
 install -m 755 packaging/transltr-check "$root/usr/bin/transltr-check"
-install -m 644 packaging/transltr.desktop "$root/usr/share/applications/transltr.desktop"
+install -m 644 packaging/io.github.factionparadox.Transltr.desktop "$root/usr/share/applications/io.github.factionparadox.Transltr.desktop"
 install -m 644 packaging/transltr.svg "$root/usr/share/icons/hicolor/scalable/apps/transltr.svg"
 install -m 644 README.md HARDWARE-TESTS.md "$root/usr/share/doc/transltr/"
 install -m 644 COPYING "$root/usr/share/licenses/transltr/COPYING"
