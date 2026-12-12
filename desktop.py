@@ -6,6 +6,7 @@ from tkinter import ttk, filedialog, messagebox
 from pathlib import Path
 import queue, threading
 from engine import USBADB, default_pair, prepare, execute, FOLDERS
+from extensions import packages, transfer_apps, recover
 
 HELP='''Prepare both phones (normal Android, not recovery or fastboot):
 S24: Settings → About phone → Software information → tap Build number 7 times. Settings → Developer options → USB debugging. If blocked, temporarily disable Auto Blocker in Security and privacy.
@@ -18,7 +19,7 @@ def gib(n): return f'{n/1024**3:.2f} GiB'
 class App:
     def __init__(self,root,adb=None):
         self.root=root; self.adb=adb or USBADB(); self.q=queue.Queue(); self.busy=False; self.scanning=False; self.devices=[]; self.labels={}; self.plan=None; self.stop=threading.Event(); self.initialized=False
-        root.title('Android migration · Desktop prototype v0.2'); root.geometry('1050x790'); root.minsize(790,660)
+        root.title('Android migration · Desktop prototype v0.3'); root.geometry('1050x790'); root.minsize(790,660)
         root.protocol('WM_DELETE_WINDOW',self.close)
         style=ttk.Style(root); style.configure('Title.TLabel',font=('TkDefaultFont',17,'bold')); style.configure('Section.TLabel',font=('TkDefaultFont',11,'bold'))
         shell=ttk.Frame(root,padding=14); shell.pack(fill='both',expand=True)
@@ -46,10 +47,11 @@ class App:
         self.parent=tk.StringVar(value=str(Path.home())); ttk.Label(data,text='Computer backup folder:').grid(row=3,column=0,sticky='w',pady=5)
         self.entry=ttk.Entry(data,textvariable=self.parent); self.entry.grid(row=3,column=1,columnspan=2,sticky='ew',padx=5); data.columnconfigure(2,weight=1)
         self.browse=ttk.Button(data,text='Browse…',command=self.browse_dir); self.browse.grid(row=3,column=3,sticky='e'); self.parent.trace_add('write',lambda *a:self.invalidate())
-        ttk.Label(data,text='This build copies shared files and lists installed apps. Messages, contacts, APK installation and private app data are not migrated.').grid(row=4,column=0,columnspan=4,sticky='w')
+        ttk.Label(data,text='Shared media and selected APKs supported. Messages, contacts and private app data are not migrated.').grid(row=4,column=0,columnspan=4,sticky='w')
         run=ttk.LabelFrame(shell,text='4   Check and transfer',padding=8); run.pack(fill='both',expand=True,pady=(8,0))
         controls=ttk.Frame(run); controls.pack(fill='x'); self.pre=ttk.Button(controls,text='Check readiness & space',command=self.preflight); self.pre.pack(side='left'); self.go=ttk.Button(controls,text='Begin verified transfer',command=self.start,state='disabled'); self.go.pack(side='left',padx=8); self.cancel=ttk.Button(controls,text='Stop after current operation',command=self.request_stop,state='disabled'); self.cancel.pack(side='left')
-        self.progress=ttk.Progressbar(run,mode='indeterminate'); self.progress.pack(fill='x',pady=6)
+        extra=ttk.Frame(run); extra.pack(fill='x',pady=(5,0)); self.apps=ttk.Button(extra,text='Select and migrate apps…',command=self.list_apps); self.apps.pack(side='left'); self.recovery=ttk.Button(extra,text='Restore verified backup…',command=self.restore_backup); self.recovery.pack(side='left',padx=8)
+        self.progress=ttk.Progressbar(run,mode='determinate',maximum=100); self.progress.pack(fill='x',pady=6)
         self.summary=tk.StringVar(value='Select two ready devices. Destination files will be placed in a NEW Download/Migration-… folder.'); ttk.Label(run,textvariable=self.summary,wraplength=960).pack(anchor='w',fill='x')
         logframe=ttk.Frame(run); logframe.pack(fill='both',expand=True,pady=(5,0)); self.log=tk.Text(logframe,height=5,wrap='word',state='disabled'); self.log.pack(side='left',fill='both',expand=True); scroll=ttk.Scrollbar(logframe,command=self.log.yview); scroll.pack(side='right',fill='y'); self.log.configure(yscrollcommand=scroll.set)
         self.root.after(100,self.poll); self.root.after(50,self.scan)
@@ -92,11 +94,10 @@ class App:
         self.pre.configure(state='normal' if len(self.labels)>=2 else 'disabled')
     def set_busy(self,value):
         self.busy=value
-        for w in self.checks+[self.entry,self.browse,self.pre,self.refresh]:w.configure(state='disabled' if value else 'normal')
+        for w in self.checks+[self.entry,self.browse,self.pre,self.refresh,self.apps,self.recovery]:w.configure(state='disabled' if value else 'normal')
         for w in (self.src,self.dst):w.configure(state='disabled' if value else 'readonly')
         self.go.configure(state='disabled'); self.cancel.configure(state='disabled')
-        if value:self.progress.start(12)
-        else:self.progress.stop()
+        if value:self.progress.configure(value=0)
     def preflight(self):
         if self.busy or self.scanning:return
         a,b=self.labels.get(self.source.get()),self.labels.get(self.target.get())
@@ -111,9 +112,50 @@ class App:
         p=self.plan
         if not p or self.busy or self.scanning:return
         if not messagebox.askyesno('Confirm direction',f'FROM {p.source.label} [{p.source.serial}]\nTO {p.target.label} [{p.target.serial}]\n\nCopy {gib(p.size)} (estimate) into a new folder. Source files will not be deleted. Keep both phones attached. Proceed?',parent=self.root):return
-        self.set_busy(True); self.stop.clear(); self.cancel.configure(state='normal'); self.summary.set('Transferring — progress is shown by operation, not an estimated percentage.')
+        self.set_busy(True); self.stop.clear(); self.cancel.configure(state='normal'); self.summary.set('Transferring — completed bytes across backup, copy and read-back; updates at folder boundaries.')
         def job():
-            try:self.q.put(('complete',execute(self.adb,p,lambda s:self.q.put(('log',s)),self.stop.is_set)))
+            try:self.q.put(('complete',execute(self.adb,p,lambda s:self.q.put(('log',s)),self.stop.is_set,lambda n,t:self.q.put(('progress',(n,t))))))
+            except Exception as e:self.q.put(('error',str(e)))
+        threading.Thread(target=job,daemon=True).start()
+    def list_apps(self):
+        if self.busy or self.scanning:return
+        a,b=self.labels.get(self.source.get()),self.labels.get(self.target.get())
+        if not a or not b or a==b:messagebox.showerror('Select phones','Choose two different ready devices.',parent=self.root);return
+        self.invalidate(); self.set_busy(True)
+        def job():
+            try:
+                self.adb.require_pair(a,b); available=sorted(packages(self.adb,a,True)-packages(self.adb,b)); self.q.put(('appchoices',(a,b,available)))
+            except Exception as e:self.q.put(('error',str(e)))
+        threading.Thread(target=job,daemon=True).start()
+    def choose_apps(self,a,b,available):
+        self.set_busy(False)
+        if not available:messagebox.showinfo('Applications','No missing third-party applications found.',parent=self.root);self.root.after(100,self.scan);return
+        w=tk.Toplevel(self.root); w.title('Select applications');w.geometry('680x480');w.transient(self.root);w.grab_set()
+        ttk.Label(w,text='Choose apps to copy. No selection by default. APKs only, not app data.\nSkip Google/Samsung apps you do not want. Some apps may not run on iodéOS.',wraplength=640).pack(padx=10,pady=10)
+        frame=ttk.Frame(w);frame.pack(fill='both',expand=True,padx=10);lb=tk.Listbox(frame,selectmode='extended',exportselection=False);lb.pack(side='left',fill='both',expand=True);sb=ttk.Scrollbar(frame,command=lb.yview);sb.pack(side='right',fill='y');lb.configure(yscrollcommand=sb.set)
+        for pkg in available:lb.insert('end',pkg)
+        def submit():
+            chosen=[available[i] for i in lb.curselection()]
+            if not chosen:return
+            if not messagebox.askyesno('Confirm installations',f'Install {len(chosen)} selected packages on {b} from {a}? Existing packages are checked and skipped. No app data is copied.',parent=w):return
+            w.destroy();self.set_busy(True);self.stop.clear();self.cancel.configure(state='normal');parent=self.parent.get()
+            def job():
+                try:self.q.put(('appdone',transfer_apps(self.adb,a,b,chosen,parent,lambda x:self.q.put(('log',x)),lambda n,t:self.q.put(('progress',(n,t))),self.stop.is_set)))
+                except Exception as e:self.q.put(('error',str(e)))
+            threading.Thread(target=job,daemon=True).start()
+        ttk.Button(w,text='Install selected apps',command=submit).pack(pady=8)
+        def close():w.destroy();self.root.after(100,self.scan)
+        w.protocol('WM_DELETE_WINDOW',close)
+    def restore_backup(self):
+        if self.busy or self.scanning:return
+        b=self.labels.get(self.target.get())
+        if not b:messagebox.showerror('Select destination','Select a ready destination phone.',parent=self.root);return
+        path=filedialog.askdirectory(parent=self.root,title='Choose complete Android-migration backup',initialdir=self.parent.get())
+        if not path:return
+        if not messagebox.askyesno('Confirm recovery',f'Restore verified backup to {b}? A NEW destination folder is created. Prior partial copies remain untouched.',parent=self.root):return
+        self.invalidate();self.set_busy(True);self.stop.clear();self.cancel.configure(state='normal')
+        def job():
+            try:self.q.put(('complete',recover(self.adb,b,path,lambda x:self.q.put(('log',x)),lambda n,t:self.q.put(('progress',(n,t))),self.stop.is_set)))
             except Exception as e:self.q.put(('error',str(e)))
         threading.Thread(target=job,daemon=True).start()
     def request_stop(self):
@@ -131,6 +173,10 @@ class App:
                     else:self.update_devices([]); self.status.set(value)
                     self.root.after(3500,self.scan)
                 elif kind=='log':self.logline(value)
+                elif kind=='progress':self.progress.configure(value=min(100,100*value[0]/max(1,value[1])))
+                elif kind=='appchoices':self.choose_apps(*value)
+                elif kind=='appdone':
+                    self.set_busy(False); self.invalidate(); counts={k:sum(x['status']==k for x in value['results'].values()) for k in ('installed','skipped','failed','not attempted')};self.summary.set('Apps: '+', '.join(f'{v} {k}' for k,v in counts.items()));self.logline('APK backup and results: '+value['backup']);self.root.after(100,self.scan)
                 elif kind=='plan':
                     self.set_busy(False); self.plan=value; self.go.configure(state='normal')
                     self.summary.set(f'{gib(value.size)} estimated · PC: {gib(value.host_free)} free (needs {gib(value.host_needed)}) · Phone: {gib(value.target_free)} free. Missing folders: {", ".join(value.missing) or "none"}.')

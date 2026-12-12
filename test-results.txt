@@ -11,12 +11,20 @@ test_probe_unauthorized (test_engine.EngineTest.test_probe_unauthorized) ... ok
 test_same (test_engine.EngineTest.test_same) ... ok
 test_stop (test_engine.EngineTest.test_stop) ... ok
 test_verified_transfer (test_engine.EngineTest.test_verified_transfer) ... ok
+test_apk_install_and_skip (test_extensions.ExtensionsTest.test_apk_install_and_skip) ... ok
+test_cancelled_apps (test_extensions.ExtensionsTest.test_cancelled_apps) ... ok
+test_failed_app (test_extensions.ExtensionsTest.test_failed_app) ... ok
+test_progress_finishes (test_extensions.ExtensionsTest.test_progress_finishes) ... ok
+test_recover_after_failure (test_extensions.ExtensionsTest.test_recover_after_failure) ... ok
+test_recover_rejects_corruption (test_extensions.ExtensionsTest.test_recover_rejects_corruption) ... ok
+test_recover_rejects_source (test_extensions.ExtensionsTest.test_recover_rejects_source) ... ok
+test_unlisted_app (test_extensions.ExtensionsTest.test_unlisted_app) ... ok
 test_existing_backup_refused (test_migrate.MigrationTests.test_existing_backup_refused) ... ok
 test_roundtrip_and_missing (test_migrate.MigrationTests.test_roundtrip_and_missing) ... Backing up Music
 Backup complete: 1 files. Absent folders: ['DCIM']
-Restoring into NEW directory /sdcard/Download/Migration-f4c69af7550a (no existing media overwritten)
+Restoring into NEW directory /sdcard/Download/Migration-c4e622c632a1 (no existing media overwritten)
 ok
-test_same_device (test_migrate.MigrationTests.test_same_device) ... Verified 1 files by SHA-256 read-back. Destination: /sdcard/Download/Migration-f4c69af7550a
+test_same_device (test_migrate.MigrationTests.test_same_device) ... Verified 1 files by SHA-256 read-back. Destination: /sdcard/Download/Migration-c4e622c632a1
 Backing up Music
 ok
 test_serial_dispatch (test_migrate.MigrationTests.test_serial_dispatch) ... ok
@@ -25,8 +33,9 @@ Backing up Music
 ok
 
 ----------------------------------------------------------------------
-Ran 18 tests in 0.031s
+Ran 26 tests in 0.063s
 
 OK
 Backup complete: 1 files. Absent folders: []
 GUI smoke test passed: auto-detection, selections, preflight, confirmation and verified copy (simulated hardware).
+GUI extension smoke test passed: app list, explicit selection, installation, backup recovery, progress (simulated hardware).

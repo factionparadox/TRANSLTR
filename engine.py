@@ -140,7 +140,7 @@ def prepare(adb,source,target,folders,parent):
     if plan.target_free<plan.target_needed: raise MigrationError('Insufficient destination phone storage.')
     return plan
 
-def execute(adb,plan,report=lambda s:None,stop=lambda:False):
+def execute(adb,plan,report=lambda s:None,stop=lambda:False,progress=lambda n,t:None):
     source,target=plan.source.serial,plan.target.serial
     def checkpoint():
         if stop(): raise MigrationError('Stopped between operations. Existing backup and any copied files are retained.')
@@ -150,7 +150,7 @@ def execute(adb,plan,report=lambda s:None,stop=lambda:False):
     if shutil.disk_usage(plan.parent).free<plan.host_needed or adb.free(target)<plan.target_needed: raise MigrationError('Free space changed; run preflight again.')
     root=plan.parent/('Android-migration-'+uuid.uuid4().hex[:12]); root.mkdir(mode=0o700)
     data=root/'files'; data.mkdir(mode=0o700)
-    report(f'Backup: {root}')
+    report(f'Backup: {root}'); progress(0,3*max(plan.size,1)); copied=0
     remote=None
     try:
         checkpoint()
@@ -159,12 +159,13 @@ def execute(adb,plan,report=lambda s:None,stop=lambda:False):
             checkpoint(); report(f'Backup {i}/{len(plan.folders)}: {f}')
             adb.run('pull','-a','/sdcard/'+f,str(data/f),serial=source,timeout=None)
             if not (data/f).is_dir(): raise MigrationError(f'Backup folder {f} missing after pull.')
+            copied+=sum(x.stat().st_size for x in (data/f).rglob('*') if x.is_file()); progress(copied,3*max(plan.size,copied,1))
         report('Hashing local backup…')
         hashes=tree_hash(data)
         save_json(root/'manifest.json',{'format':1,'source':source,'folders':list(plan.folders),'absent':list(plan.missing),'files':hashes})
         actual=sum(x['bytes'] for x in hashes.values())
         largest=max((sum(x['bytes'] for k,x in hashes.items() if k.startswith(f+'/')) for f in plan.folders),default=0)
-        checkpoint()
+        checkpoint(); done=actual; progress(done,3*max(actual,1))
         if not hashes: raise MigrationError('Selected folders contain no files; backup retained.')
         if adb.free(target)<actual+16*1024**2 or shutil.disk_usage(root).free<largest+16*1024**2: raise MigrationError('Insufficient free space after actual backup; no phone files written.')
         remote='/sdcard/Download/Migration-'+uuid.uuid4().hex[:12]
@@ -173,12 +174,14 @@ def execute(adb,plan,report=lambda s:None,stop=lambda:False):
         for i,f in enumerate(plan.folders,1):
             checkpoint(); report(f'Copy {i}/{len(plan.folders)}: {f}')
             adb.run('push',str(data/f),remote+'/',serial=target,timeout=None)
+            n=sum(x['bytes'] for k,x in hashes.items() if k.startswith(f+'/')); done+=n; progress(done,3*actual)
             checkpoint(); report(f'Verify {i}/{len(plan.folders)}: {f} (read back + SHA-256)')
             with tempfile.TemporaryDirectory(prefix='verify-',dir=root) as tmp:
                 local=Path(tmp)/f
                 adb.run('pull',remote+'/'+f,str(local),serial=target,timeout=None)
                 expected={k[len(f)+1:]:v for k,v in hashes.items() if k.startswith(f+'/')}
                 if tree_hash(local)!=expected: raise MigrationError(f'Verification failed for {f}.')
+            done+=n; progress(done,3*actual)
         result={'status':'verified','backup':str(root),'destination':remote,'files':len(hashes),'bytes':actual,'missing':list(plan.missing)}
         save_json(root/'result.json',result); report(f'Verified {len(hashes)} files. Destination: {remote}')
         return result

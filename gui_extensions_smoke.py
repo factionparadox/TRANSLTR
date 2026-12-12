@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import tempfile, time, tkinter as tk
+from pathlib import Path
+from unittest.mock import patch
+from desktop import App
+from test_extensions import AppFake
+
+def wait(root,condition):
+    deadline=time.monotonic()+12
+    while not condition():
+        root.update(); time.sleep(.03)
+        if time.monotonic()>deadline:raise AssertionError('GUI timeout')
+    root.update()
+
+def descendants(widget):
+    for child in widget.winfo_children():
+        yield child
+        yield from descendants(child)
+
+with tempfile.TemporaryDirectory() as t:
+    root=tk.Tk(); fake=AppFake(Path(t)); app=App(root,fake)
+    wait(root,lambda: len(app.labels)==2 and not app.scanning)
+    app.parent.set(t); app.list_apps()
+    wait(root,lambda:any(isinstance(w,tk.Listbox) for w in descendants(root)))
+    lb=next(w for w in descendants(root) if isinstance(w,tk.Listbox)); assert lb.size()==1; assert lb.get(0)=='org.example.app'; assert not lb.curselection()
+    lb.selection_set(0)
+    button=next(w for w in descendants(root) if w.winfo_class()=='TButton' and w.cget('text')=='Install selected apps')
+    with patch('desktop.messagebox.askyesno',return_value=True): button.invoke()
+    wait(root,lambda:not app.busy and '1 installed' in app.summary.get()); assert fake.installs[0][0]=='FP6';assert float(app.progress['value'])==100
+    wait(root,lambda:not app.scanning); app.preflight(); wait(root,lambda:app.plan is not None and not app.busy)
+    with patch('desktop.messagebox.askyesno',return_value=True):app.start()
+    wait(root,lambda:not app.busy and 'Verified 1 files' in app.summary.get())
+    backup=next(Path(t).glob('Android-migration-*')); wait(root,lambda:not app.scanning)
+    with patch('desktop.filedialog.askdirectory',return_value=str(backup)),patch('desktop.messagebox.askyesno',return_value=True): app.restore_backup()
+    wait(root,lambda:not app.busy and bool(list(backup.glob('recovery-*.json'))))
+    assert float(app.progress['value'])==100;root.destroy()
+    print('GUI extension smoke test passed: app list, explicit selection, installation, backup recovery, progress (simulated hardware).')

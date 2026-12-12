@@ -3,6 +3,7 @@
 """Local Android migration proof of concept. No root or cloud services."""
 import argparse
 import hashlib
+import os
 import json
 from pathlib import Path
 import shlex
@@ -46,7 +47,14 @@ def tree_hash(root):
     return result
 
 def save_json(path, value):
-    path.write_text(json.dumps(value, indent=2)+'\n', encoding='utf-8')
+    path = Path(path)
+    temporary = path.with_name('.'+path.name+'.'+uuid.uuid4().hex+'.tmp')
+    try:
+        with temporary.open('x', encoding='utf-8') as f:
+            f.write(json.dumps(value, indent=2)+'\n'); f.flush(); os.fsync(f.fileno())
+        os.replace(temporary,path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 def backup(adb, serial, root, folders):
     adb.require(serial)
