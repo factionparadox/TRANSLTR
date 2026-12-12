@@ -1,4 +1,4 @@
-# Android migration — desktop prototype v0.4
+# Android migration — desktop prototype v0.5
 
 An unnamed, independent GPL-3.0-or-later project. This is a real Linux desktop program, not a mock-up. It is **not hardware-tested** and is not a complete phone-cloning product. It uses Python's standard library and Tk, plus Android platform-tools ADB. No microSD card, root, bootloader change, Google account, cloud service or companion app is required for the shared-file feature.
 
@@ -43,12 +43,26 @@ Select a ready destination phone (source is not required for this operation), th
 
 Choose the layout in section 3 of the GUI, before preflight or recovery. The default **Standard Android folders** puts each selected folder into a new subdirectory of the matching Android folder, for example `/sdcard/Music/Migration-<id>/Music/album/song.flac`. The repeated folder name is deliberate: the program creates a new exclusive destination directory first, then uses ADB directory copying to preserve the complete source tree. **Single Download import folder** preserves the old behaviour. Each import uses a fresh identifier, and an existing directory with that identifier causes an error instead of being reused. This is conflict avoidance, not in-place merge/deduplication. Do not modify destination import folders while transferring. Android media indexing may require a scan or app refresh; indexing itself is not verified. Both layouts work for complete backups and recovery, and reports now record exact per-folder destination paths and which folders passed verification. Failed and partial directories are retained; no deletion is performed.
 
+## New in v0.5: personal-data exports and app backup handoff
+
+Click **Personal data & app backups…** with two ready USB devices selected. Choose a workflow and follow the on-screen instructions on the source phone. Save the export in internal Download (not a cloud provider, a subdirectory or an SD card). Click **Find exports in source Download**, select the exact exported file, and confirm direction. The desktop program filters visible regular files by extension, performs a storage preflight, pulls the file into a new private host backup directory, checks basic file structure where possible, copies it into a new destination Download/Migration-* directory, and pulls it back for SHA-256 verification. It saves the exact paths, size, hash, basic validation and status to `manifest.json`. An empty export file is rejected. Export files and local backups are not deleted.
+
+The six guided workflows are: contacts (VCF via Samsung Contacts), calendars (ICS via Calendar Import/Export), SMS/MMS (SMS Import / Export v2 ZIP), call history (SMS Import / Export JSON), Catima (ZIP), and Musicolet (its own backup file). You must obtain any companion apps yourself from their official sources; no APK is bundled or automatically downloaded. Use compatible versions on both phones. On the destination, open the corresponding app, select Import/Restore and choose the displayed file. SMS import may require temporary default SMS role and explicit permission approval. Re-select your regular messaging app after import. Call log permission and other vendor restrictions may prevent access. Do not wipe or reset either phone to resolve a problem. Duplicate handling and account assignment depend on the importing app. Prefer local destination accounts. Compare counts and representative records before considering migration complete.
+
+For WhatsApp, a separate button shows instructions for its official QR-code chat transfer; the desktop app does not extract or restore its database. Banking and authenticators still require their own migration flows.
+
+**Important:** status `file verified; import pending` means that the exported file matches the read-back copy, not that the Android provider accepted the records. VCF/ICS checks are only matching start/end markers; JSON checks array/object structure; SMS ZIP checks unencrypted `messages.ndjson` objects, not the completeness or correctness of attachments or Android database fields. Catima ZIP checks the archive directory only and may contain encrypted entries. Musicolet files are opaque and require the user to select the correct backup. File names and extensions do not establish provenance. Encrypted SMS I/E exports are not supported by this validator. No native Android companion was compiled or shipped; these are guided integrations with independent existing apps, not unattended provider migration. Keep backups on an encrypted/private filesystem, since the desktop creates plaintext copies of unencrypted exports. Do not share logs or backup files.
+
+## New in v0.5: resumable file restore
+
+Click **Resumable file restore…**, select an existing complete local Android migration backup, and select Yes for a fresh session or No to choose an existing `resume-*.json` journal in that backup. The original source does not need to be attached. This optional path verifies the complete local manifest again, binds the journal to the destination serial/model and manifest SHA-256, and restores into new import directories in standard Android folders. Every file is staged in a unique `.migration-*.part` path, hashed on the destination, moved with no-clobber semantics, then checked again. Completed files are recorded atomically. On retry, already-present files are rehashed and reused only if their contents match; conflicting files stop the operation. A partially transferred file is retained, and the next attempt restarts that file from byte zero in a new temporary path. No partial files are automatically deleted. Extra partial copies consume space. Do not modify import directories or edit the journal during an operation. This is **file-level restart**, not byte-offset resumption, and does not resume the initial source backup. It is a separate restore mode; the previous folder-based restore is unchanged. The operation log shows an effective verified-byte rate and estimated time remaining at file boundaries, including time spent hashing and reusing files; this is not a live USB speed measurement. Android's `sha256sum`, `stat`, and `mv -n -T` are expected but have not been tested on the actual Fairphone. The destination-side hash checks do not independently read files back to the computer in this mode.
+
 ## Scope and remaining work
 
 - **Implemented:** automatic serial discovery, authorisation/connection states, Android boot and primary-user probes, shared storage access checks, device selection, unique direction confirmation, storage estimates, local shared-file backup, application package-name inventory, staged destination copy, read-back checksums, operation log, cooperative stop, folder-level byte progress, explicit APK selection and installation, recovery from a complete validated backup.
-- **Not implemented:** direct merging of file trees with per-file conflict resolution, live per-file byte progress, byte-level resume, human-readable application names, contacts, calendars, SMS, MMS, call history, app-specific settings migration, WhatsApp, banking, 2FA or private application data. The Android SMS Import / Export project is a possible independent companion, not integrated into this build. Its code is not bundled here.
+- **Not implemented:** direct merging of file trees with per-file conflict resolution, continuous in-file progress and live USB throughput, byte-level resume, human-readable application names, unattended import/export of contacts, calendars, SMS, MMS, call history, app-specific settings migration, WhatsApp, banking, 2FA or private application data. Guided export handoffs are implemented in v0.5; the companion apps are separate and not bundled.
 - Android's app sandbox prevents a universal private app-data migration on stock modern Android. No claim of a complete clone is made.
-- The legacy `migrate.py` is retained from v0.1 for its shared hash functions and regression tests; the supported v0.4 entry point is `desktop.py`.
+- The legacy `migrate.py` is retained from v0.1 for its shared hash functions and regression tests; the supported v0.5 entry point is `desktop.py`.
 
 ## Tests
 
@@ -57,12 +71,25 @@ python3 -m unittest -v
 # For an X11 display (or via xvfb-run -a):
 python3 gui_smoke.py
 python3 gui_extensions_smoke.py
+python3 gui_structured_smoke.py
+python3 gui_resume_smoke.py
 ```
 
 See `test-results.txt` for the executed results. Unit tests simulate phones with local directories; GUI smoke tests run the real Tk interface using the same simulated devices. No real ADB binary or physical phones were available in the development environment. No real device permissions, cable behaviour, Android vendor policy, or file sync semantics have been validated. First real test should use one small, replaceable folder (e.g. Music with a few tracks), not a full migration.
 
 ## Technical references
 
+- Samsung contacts export: https://www.samsung.com/uk/support/mobile-devices/how-to-import-and-export-contacts-on-your-samsung-galaxy-smartphone/
+- Calendar Import/Export: https://github.com/SufficientlySecure/calendar-import-export
+- Android calendar provider: https://developer.android.com/identity/providers/calendar-provider
+- Android default handlers: https://developer.android.com/guide/topics/permissions/default-handlers
+- Catima backup: https://catima.app/faq/
+- Musicolet backup: https://krosbits.in/musicolet/docs/privacy_policy/musicolet_policy.htm
+- WhatsApp transfer: https://faq.whatsapp.com/209942271778103/
+
+
+- Android Toybox commands: https://android.googlesource.com/platform/external/toybox/+/refs/heads/main/Android.bp
+- Android Toybox no-clobber move: https://android.googlesource.com/platform/external/toybox/+/master/toys/posix/cp.c
 - Android shared media directories: https://developer.android.com/training/data-storage/shared/media
 - Android ADB documentation: https://developer.android.com/tools/adb
 - AOSP upstream ADB manual (devices -l, -s, pull/push, install-multiple): https://android.googlesource.com/platform/packages/modules/adb/+/HEAD/docs/user/adb.1.md

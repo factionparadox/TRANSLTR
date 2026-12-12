@@ -28,20 +28,39 @@ test_standard_layout_and_existing_files (test_layout.LayoutTests.test_standard_l
 test_existing_backup_refused (test_migrate.MigrationTests.test_existing_backup_refused) ... ok
 test_roundtrip_and_missing (test_migrate.MigrationTests.test_roundtrip_and_missing) ... Backing up Music
 Backup complete: 1 files. Absent folders: ['DCIM']
-Restoring into NEW directory /sdcard/Download/Migration-18963a7a0160 (no existing media overwritten)
+Restoring into NEW directory /sdcard/Download/Migration-3fb5dfc48f25 (no existing media overwritten)
 ok
-test_same_device (test_migrate.MigrationTests.test_same_device) ... Verified 1 files by SHA-256 read-back. Destination: /sdcard/Download/Migration-18963a7a0160
+test_same_device (test_migrate.MigrationTests.test_same_device) ... Verified 1 files by SHA-256 read-back. Destination: /sdcard/Download/Migration-3fb5dfc48f25
 Backing up Music
 ok
 test_serial_dispatch (test_migrate.MigrationTests.test_serial_dispatch) ... ok
 test_tampered_backup (test_migrate.MigrationTests.test_tampered_backup) ... Backup complete: 1 files. Absent folders: []
 Backing up Music
 ok
+test_hash_failure (test_resume.TestResume.test_hash_failure) ... ok
+test_manifest_changed (test_resume.TestResume.test_manifest_changed) ... ok
+test_path (test_resume.TestResume.test_path) ... ok
+test_rehash_conflict (test_resume.TestResume.test_rehash_conflict) ... ok
+test_restart_skips_verified (test_resume.TestResume.test_restart_skips_verified) ... ok
+test_same_device (test_resume.TestResume.test_same_device) ... ok
+test_calendar_calls (test_structured.TestStructured.test_calendar_calls) ... ok
+test_cancellation (test_structured.TestStructured.test_cancellation) ... ok
+test_corrupt (test_structured.TestStructured.test_corrupt) ... ok
+test_filename (test_structured.TestStructured.test_filename) ... ok
+test_invalid (test_structured.TestStructured.test_invalid) ... ok
+test_invalid_zip (test_structured.TestStructured.test_invalid_zip) ... ok
+test_list (test_structured.TestStructured.test_list) ... ok
+test_messages (test_structured.TestStructured.test_messages) ... ok
+test_same (test_structured.TestStructured.test_same) ... ok
+test_space (test_structured.TestStructured.test_space) ... ok
+test_transfer (test_structured.TestStructured.test_transfer) ... ok
 
 ----------------------------------------------------------------------
-Ran 32 tests in 0.095s
+Ran 49 tests in 0.184s
 
 OK
 Backup complete: 1 files. Absent folders: []
 GUI smoke test passed: auto-detection, selections, preflight, confirmation and verified copy (simulated hardware).
 GUI extension smoke test passed: app list, explicit selection, installation, backup recovery, progress (simulated hardware).
+GUI structured smoke test passed: discovery, explicit file selection, verified export, import-pending status (simulated hardware).
+GUI resume smoke test passed: new restore and reuse of verified files (simulated hardware).
