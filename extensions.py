@@ -124,7 +124,7 @@ def inspect_backup(root):
     if (
         data.is_symlink()
         or not data.is_dir()
-        or any(p.is_symlink() or not p.is_dir() or p.name not in tops for p in data.iterdir())
+        or any(p.is_symlink() or p.name not in tops for p in data.iterdir())
         or set(p.name for p in data.iterdir()) != tops
     ):
         raise MigrationError("Unexpected backup structure.")

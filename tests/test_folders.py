@@ -9,7 +9,7 @@ from pathlib import Path
 from engine import USBADB, MigrationError, check_folder, normalise, prepare
 from fakephone import FakePhones, available
 from resume import resume_restore
-from source_backup import phone_folders, source_backup
+from source_backup import phone_entries, phone_folders, source_backup
 
 
 class Rules(unittest.TestCase):
@@ -57,6 +57,9 @@ class OnPhones(unittest.TestCase):
             "Music/keep-out.mp3": os.urandom(800),
             "Android/data/app/secret": b"x",
             ".hidden/x": b"y",
+            "Tax return 2025.pdf": os.urandom(1234),
+            "Documents/letters/old.txt": b"keep out",
+            "Documents/cv.odt": os.urandom(700),
         }
         for name, body in self.files.items():
             (s / name).parent.mkdir(parents=True, exist_ok=True)
@@ -64,13 +67,36 @@ class OnPhones(unittest.TestCase):
 
     def test_listing(self):
         top = dict(phone_folders(self.adb, "S"))
-        self.assertEqual(sorted(top), ["DCIM", "FLAC Collection", "Music"])
+        self.assertEqual(sorted(top), ["DCIM", "Documents", "FLAC Collection", "Music"])
         self.assertGreaterEqual(top["FLAC Collection"], 9000)
         self.assertEqual(
             [f for f, _ in phone_folders(self.adb, "S", "DCIM")], ["DCIM/Camera", "DCIM/Screenshots"]
         )
         with self.assertRaises(MigrationError):
             phone_folders(self.adb, "S", "Android")
+
+    def test_entries_through_android_storage_link(self):
+        self.assertTrue(self.phones.sdcard("S").is_symlink())  # /sdcard is a link, as on Android
+        root = phone_entries(self.adb, "S")
+        self.assertIn(("Tax return 2025.pdf", False, 1234), root)
+        self.assertEqual([e[0] for e in root if e[1]], ["DCIM", "Documents", "FLAC Collection", "Music"])
+        docs = phone_entries(self.adb, "S", "Documents")
+        self.assertEqual(
+            [(p, f) for p, f, _ in docs], [("Documents/letters", True), ("Documents/cv.odt", False)]
+        )
+        self.assertEqual(docs[1][2], 700)  # files: exact bytes; folders: disk usage
+
+    def test_single_files_and_a_folder(self):
+        vault = self.base / "vault"
+        vault.mkdir()
+        chosen = ["Tax return 2025.pdf", "Documents/cv.odt", "DCIM/Camera"]
+        plan = prepare(self.adb, "S", "F", chosen, vault)
+        backup = source_backup(self.adb, "S", vault, plan.folders, plan.missing)
+        resume_restore(self.adb, "F", backup["backup"])
+        f = self.phones.sdcard("F")
+        got = sorted(str(p.relative_to(f)) for p in f.rglob("*") if p.is_file())
+        self.assertEqual(got, ["DCIM/Camera/a.jpg", "Documents/cv.odt", "Tax return 2025.pdf"])
+        self.assertEqual((f / "Tax return 2025.pdf").read_bytes(), self.files["Tax return 2025.pdf"])
 
     def test_custom_folder_and_one_subfolder(self):
         vault = self.base / "vault"

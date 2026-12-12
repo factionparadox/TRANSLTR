@@ -43,7 +43,7 @@ def safe_relative(name):
     if (
         p.is_absolute()
         or str(p) != name
-        or len(p.parts) < 2
+        or len(p.parts) < 1
         or any(x in (".", "..") for x in p.parts)
         or any(ord(c) < 32 or ord(c) == 127 for c in name)
     ):

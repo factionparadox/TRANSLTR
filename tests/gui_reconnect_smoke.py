@@ -20,6 +20,8 @@ with tempfile.TemporaryDirectory() as t:
     fake.fail_at = 2
     fake.fail_second = True
     wait(lambda: len(app.labels) == 2 and not app.scanning)
+    wait(lambda: "" in app.listings)
+    app.choose(["Music"])
     app.parent.set(t)
     app.preflight()
     wait(lambda: app.plan is not None and not app.busy)

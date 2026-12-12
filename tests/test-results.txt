@@ -64,7 +64,9 @@ test_recover_rejects_source (test_extensions.ExtensionsTest.test_recover_rejects
 test_unlisted_app (test_extensions.ExtensionsTest.test_unlisted_app) ... ok
 test_android_folder_refused (test_folders.OnPhones.test_android_folder_refused) ... ok
 test_custom_folder_and_one_subfolder (test_folders.OnPhones.test_custom_folder_and_one_subfolder) ... ok
+test_entries_through_android_storage_link (test_folders.OnPhones.test_entries_through_android_storage_link) ... ok
 test_listing (test_folders.OnPhones.test_listing) ... ok
+test_single_files_and_a_folder (test_folders.OnPhones.test_single_files_and_a_folder) ... ok
 test_allowed (test_folders.Rules.test_allowed) ... ok
 test_normalise (test_folders.Rules.test_normalise) ... ok
 test_refused (test_folders.Rules.test_refused) ... ok
@@ -90,8 +92,8 @@ test_unsafe_archive (test_message_archive.TestMessageArchive.test_unsafe_archive
 test_existing_backup_refused (test_migrate.MigrationTests.test_existing_backup_refused) ... ok
 test_roundtrip_and_missing (test_migrate.MigrationTests.test_roundtrip_and_missing) ... Backing up Music
 Backup complete: 1 files. Absent folders: ['DCIM']
-Restoring into NEW directory /sdcard/Download/Migration-b2ffb0201e94 (no existing media overwritten)
-Verified 1 files by SHA-256 read-back. Destination: /sdcard/Download/Migration-b2ffb0201e94
+Restoring into NEW directory /sdcard/Download/Migration-304d73b42364 (no existing media overwritten)
+Verified 1 files by SHA-256 read-back. Destination: /sdcard/Download/Migration-304d73b42364
 ok
 test_same_device (test_migrate.MigrationTests.test_same_device) ... Backing up Music
 Backup complete: 1 files. Absent folders: []
@@ -162,6 +164,6 @@ test_wrong_passphrase (test_vault_real.RealVault.test_wrong_passphrase) ... ok
 test_create_then_unlock (test_vault_real.StartUp.test_create_then_unlock) ... ok
 
 ----------------------------------------------------------------------
-Ran 152 tests in 540.315s
+Ran 154 tests in 619.808s
 
 OK

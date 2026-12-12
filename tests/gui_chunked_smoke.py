@@ -18,6 +18,8 @@ with tempfile.TemporaryDirectory() as t:
     music = fake.path("S24", "/sdcard/Music/track with spaces.flac")
     music.write_bytes(b"x" * (9 * 1024**2))
     wait(lambda: len(app.labels) == 2 and not app.scanning)
+    wait(lambda: "" in app.listings)
+    app.choose(["Music"])
     app.parent.set(t)
     assert app.layout.get() == "resume"
     app.preflight()

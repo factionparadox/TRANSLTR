@@ -40,6 +40,8 @@ with tempfile.TemporaryDirectory() as t:
     assert app.labels[app.source.get()] == "R5CX10ABCDE" and app.labels[app.target.get()] == "FP6A00000001"
     assert "Takeout" in CHECKLIST and app.checklist.get_sensitive()
     app.parent.set(str(vault))
+    wait(lambda: "" in app.listings)
+    app.choose(["DCIM"])
     assert app.layout.get() == "resume" and app.go.get_sensitive()
     # One button: check, confirm and transfer. The cable is pulled part-way through.
     phones.set(

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Choosing folders from the phone in the window: the list, the browser, and the transfer."""
+"""Choosing what to move by browsing the phone's storage: folders and single files."""
 
 from gtkhelp import pump, rows, wait, window  # also sets up GTK for testing
 import os, tempfile
@@ -25,6 +25,7 @@ with tempfile.TemporaryDirectory() as t:
         "FLAC Collection/b.flac",
         "Music/m.mp3",
         "Android/data/x",
+        "Tax return 2025.pdf",
     ):
         (s / name).parent.mkdir(parents=True, exist_ok=True)
         (s / name).write_bytes(os.urandom(2000))
@@ -33,38 +34,48 @@ with tempfile.TemporaryDirectory() as t:
     root = window()
     app = App(root, USBADB(str(phones.adb)))
     app.parent.set(str(vault))
-    wait(lambda: len(app.labels) == 2 and not app.sizes_unknown())
-    listed = {r.folder: r.check.get_active() for r in rows(app.folder_list)}
-    assert listed == {
-        "DCIM": True,
-        "FLAC Collection": False,
-        "Music": True,
-    }, listed  # no Android/, no standard
-    # folders the phone doesn't have
-    assert "about" in app.selected.get()
-    app.vars["Music"].set_active(False)  # leave the music alone
-    app.vars["FLAC Collection"].set_active(True)  # a folder outside the standard list
+    wait(lambda: len(app.labels) == 2 and "" in app.listings)
+    pump(0.2)
+    top = {r.path: (r.folder, r.check.get_active()) for r in rows(app.entry_list)}
+    # The phone's real root through Android's /sdcard link: its folders and loose files,
+    # nothing ticked to begin with, no Android/.
+    assert top == {
+        "DCIM": (True, False),
+        "FLAC Collection": (True, False),
+        "Music": (True, False),
+        "Tax return 2025.pdf": (False, False),
+    }, top
+    assert not app.go.get_sensitive() or not app.chosen
+    by = {r.path: r for r in rows(app.entry_list)}
+    by["FLAC Collection"].check.set_active(True)
+    by["Tax return 2025.pdf"].check.set_active(True)
 
-    # Browse into DCIM and take only Camera: DCIM as a whole is then unticked.
-    app.browse_phone()
-    wait(lambda: app.phone_browser is not None and app.phone_browser.state.get("ready"))
-    app.phone_browser.go("DCIM")
-    wait(lambda: app.phone_browser.state.get("path") == "DCIM" and app.phone_browser.state.get("ready"))
-    camera = next(r for r in rows(app.phone_browser.list) if r.folder == "DCIM/Camera")
+    # Clicking a folder opens it; tick only Camera inside DCIM.
+    app.activate_entry(app.entry_list, by["DCIM"])
+    wait(lambda: app.browse_path == "DCIM" and "DCIM" in app.listings)
+    pump(0.2)
+    camera = next(r for r in rows(app.entry_list) if r.path == "DCIM/Camera")
     camera.check.set_active(True)
+    assert sorted(app.chosen) == ["DCIM/Camera", "FLAC Collection", "Tax return 2025.pdf"]
+    assert "Ticked:" in app.selected.get() and "about" in app.selected.get()
+
+    # Inside a ticked folder, everything shows as included and can't be unticked separately.
+    app.activate_entry(app.entry_list, camera)
+    wait(lambda: app.browse_path == "DCIM/Camera" and "DCIM/Camera" in app.listings)
     pump(0.2)
-    assert not app.vars["DCIM"].get_active() and app.vars["DCIM/Camera"].get_active()
-    app.phone_browser.window.close()
-    pump(0.2)
+    (inner,) = rows(app.entry_list)
+    assert inner.check.get_active() and not inner.check.get_sensitive()
+    app.up.emit("clicked")
+    wait(lambda: app.browse_path == "DCIM")
 
     with patch("desktop.confirm", return_value=True):
         app.transfer()
         wait(lambda: not app.busy and not app.auto_start, 60)
-    assert "Verified 2 files" in app.summary.get(), app.summary.get() + app.log_text()
+    assert "Verified 3 files" in app.summary.get(), app.summary.get() + app.log_text()
     f = phones.sdcard("FP6A00000001")
     got = sorted(str(p.relative_to(f)) for p in f.rglob("*") if p.is_file())
-    assert got == ["DCIM/Camera/a.jpg", "FLAC Collection/b.flac"], got
+    assert got == ["DCIM/Camera/a.jpg", "FLAC Collection/b.flac", "Tax return 2025.pdf"], got
     root.destroy()
     print(
-        "GUI folders smoke passed: phone's own folders listed with sizes, custom folder and one subfolder chosen, music left alone."
+        "GUI folders smoke passed: phone storage browsed from its root, folders and a single file chosen, music left alone."
     )

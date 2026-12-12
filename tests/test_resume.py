@@ -101,7 +101,8 @@ class TestResume(unittest.TestCase):
             resume_restore(self.adb, "S24", self.backup)
 
     def test_path(self):
-        for p in ["Music/../x", "/Music/x", "Music", "Music/a//b", "Music/a\nb"]:
+        self.assertEqual(str(safe_relative("Tax return.pdf")), "Tax return.pdf")  # a file at the root
+        for p in ["Music/../x", "/Music/x", "Music/a//b", "Music/a\nb", "", ".."]:
             with self.assertRaises(MigrationError):
                 safe_relative(p)
 

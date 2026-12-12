@@ -20,6 +20,8 @@ with tempfile.TemporaryDirectory() as t:
     music.write_bytes(b"x" * (2 * CHUNK + 19))
     fake.fail_at = 2
     wait(lambda: len(app.labels) == 2 and not app.scanning)
+    wait(lambda: "" in app.listings)
+    app.choose(["Music"])
     app.parent.set(t)
     app.auto_reconnect.set(False)
     app.preflight()

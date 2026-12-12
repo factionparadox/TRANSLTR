@@ -5,7 +5,7 @@ GUI end-to-end smoke passed: one-button transfer, cable pulled and recovered, st
 == tests/gui_extensions_smoke.py
 GUI extension smoke test passed: app list, explicit selection, installation, backup recovery, progress (simulated hardware).
 == tests/gui_folders_smoke.py
-GUI folders smoke passed: phone's own folders listed with sizes, custom folder and one subfolder chosen, music left alone.
+GUI folders smoke passed: phone storage browsed from its root, folders and a single file chosen, music left alone.
 == tests/gui_messages_smoke.py
 GUI message handoff and local pre/post comparison passed (synthetic archives and simulated phones).
 == tests/gui_metadata_compare_smoke.py

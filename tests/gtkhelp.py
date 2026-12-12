@@ -19,6 +19,20 @@ from gi.repository import GLib, Gtk  # noqa: E402
 CONTEXT = GLib.MainContext.default()
 
 
+def _unexpected(kind):
+    def dialog(parent, title, text="", *args, **kwargs):
+        raise AssertionError(f"Unexpected {kind} dialog: {title}: {text}")
+
+    return dialog
+
+
+# A dialog nobody answers would hang a test; tests that expect one patch it themselves.
+import desktop  # noqa: E402
+
+for _name in ("confirm", "choose3", "inform", "error", "ask_secret", "pick_folder", "pick_file"):
+    setattr(desktop, _name, _unexpected(_name))
+
+
 def window():
     return Gtk.Window()
 

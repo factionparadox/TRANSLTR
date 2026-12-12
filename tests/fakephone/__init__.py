@@ -81,12 +81,15 @@ class FakePhones:
             "lib64",
             "proc",
             "dev",
-            "sdcard",
             "data/app",
             "data/local/tmp",
             "phone/bin",
         ):
             (root / d).mkdir(parents=True, exist_ok=True)
+        # As on Android, /sdcard is a link to the real shared storage folder.
+        if not (root / "sdcard").exists():
+            (root / "storage/emulated/0").mkdir(parents=True)
+            (root / "sdcard").symlink_to("storage/emulated/0")
         bindir = root / "phone/bin"
         for name in self.applets:
             if name not in ("dd", "sh"):

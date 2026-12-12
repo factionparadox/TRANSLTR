@@ -2,11 +2,11 @@
 
 ## 0.15.0
 
-- **What to move** now lists the source phone's own folders with their sizes, and the total of what is ticked, instead of a fixed list of twelve. Folders outside the usual ones (a music collection, an app's export folder) can be chosen too, or left alone.
-- **Choose subfolders…** browses into any folder on the phone, so you can take only part of it, e.g. `DCIM/Camera` without `DCIM/Screenshots`. Ticking a subfolder unticks its parent.
-- `Android/` and hidden folders are never offered or accepted.
-- If a phone's folders cannot be read, the standard list is shown as before.
-
+- **What to move** is now a browser of the source phone's storage, starting at its root with nothing ticked: open folders, go back up, and tick any folders or single files at any depth, with a running total of what is ticked. Your own folders (a music collection, an app's export folder) are there to choose or leave alone.
+- Single files can be copied, not only folders, and they go back to the same path on the new phone.
+- Fix: reading the phone's storage failed with "exit 81" on real phones, because Android's `/sdcard` is a link. The fake phones in the tests now use the same link, so this is covered.
+- `Android/` and hidden items are never shown or accepted.
+- If the phone's storage cannot be read, the usual folders are offered instead.
 
 ## 0.14.0
 

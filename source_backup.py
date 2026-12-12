@@ -9,6 +9,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import time
@@ -39,8 +40,8 @@ def list_files(adb, serial, folders):
         check_folder(folder)
         base = "/sdcard/" + folder
         q = shlex.quote(base)
-        # Refuse symlink roots; find does not follow symlinks by default.
-        script = f"if [ -L {q} ] || [ ! -d {q} ]; then exit 81; fi; find {q} -type f -print0"
+        # A folder or a single file; links are refused, and find does not follow them.
+        script = f"if [ -L {q} ] || [ ! -e {q} ]; then exit 81; fi; find {q} -type f -print0"
         try:
             raw = adb.binary_output(serial, script, timeout=180)
         except MigrationError as e:
@@ -56,7 +57,7 @@ def list_files(adb, serial, folders):
                 path = item.decode("utf-8", errors="strict")
             except UnicodeError as e:
                 raise MigrationError("Unsupported non-UTF-8 filename.") from e
-            if not path.startswith(base + "/"):
+            if path != base and not path.startswith(base + "/"):
                 raise MigrationError("Unexpected source file path.")
             name = path.removeprefix("/sdcard/")
             safe_relative(name)
@@ -67,35 +68,49 @@ def list_files(adb, serial, folders):
     return sorted(result)
 
 
-def phone_folders(adb, serial, parent=""):
-    """Folders directly inside /sdcard/<parent>, with sizes in bytes (None if unknown). Read-only.
+def phone_entries(adb, serial, parent=""):
+    """What is directly inside /sdcard/<parent>: [(path, is_folder, bytes or None)]. Read-only.
 
-    Android/ and hidden folders are left out: they hold app internals and caches.
+    /sdcard is itself a link on Android, so its contents are listed through it.
+    Android/ and hidden items are left out: they hold app internals and caches.
     """
-    base = "/sdcard/" + check_folder(parent) if parent else "/sdcard"
-    q = shlex.quote(base)
-    raw = adb.binary_output(
-        serial,
-        f"[ -d {q} ] && [ ! -L {q} ] || exit 81; find {q} -mindepth 1 -maxdepth 1 -type d -print0",
-        timeout=60,
-    )
-    names = []
-    for item in raw.split(b"\0")[:-1]:
-        try:
-            rel = item.decode("utf-8").removeprefix("/sdcard/")
-            check_folder(rel)
-        except (UnicodeError, MigrationError):
-            continue
-        if not PurePosixPath(rel).name.startswith("."):
-            names.append(rel)
-    names.sort(key=str.casefold)
-    if not names:
+    if parent:
+        q = shlex.quote("/sdcard/" + check_folder(parent))
+        guard = f"[ -d {q} ] && [ ! -L {q} ] || exit 81"
+    else:
+        q, guard = "/sdcard/", "[ -d /sdcard/ ] || exit 81"
+    found = []
+    for kind in ("d", "f"):
+        raw = adb.binary_output(
+            serial, f"{guard}; find {q} -mindepth 1 -maxdepth 1 -type {kind} -print0", timeout=60
+        )
+        for item in raw.split(b"\0")[:-1]:
+            try:
+                rel = re.sub("/+", "/", item.decode("utf-8")).removeprefix("/sdcard/")
+                check_folder(rel)
+            except (UnicodeError, MigrationError):
+                continue
+            if not PurePosixPath(rel).name.startswith("."):
+                found.append((rel, kind == "d"))
+    found.sort(key=lambda e: (not e[1], e[0].casefold()))
+    if not found:
         return []
-    script = "\n".join(f"du -sk {shlex.quote('/sdcard/' + n)} 2>/dev/null | cut -f1" for n in names) + "\n"
-    out = adb.script(serial, script, timeout=900).splitlines()
-    if len(out) != len(names):
-        out = [""] * len(names)
-    return [(n, int(x) * 1024 if x.isdecimal() else None) for n, x in zip(names, out)]
+    lines = []
+    for rel, folder in found:
+        f = shlex.quote("/sdcard/" + rel)
+        lines.append(f"du -sk {f} 2>/dev/null | cut -f1" if folder else f"stat -c %s {f} 2>/dev/null || echo")
+    out = adb.script(serial, "\n".join(lines) + "\n", timeout=900).splitlines()
+    if len(out) != len(found):
+        out = [""] * len(found)
+    sizes = [
+        (int(x) * (1024 if folder else 1) if x.isdecimal() else None) for (_, folder), x in zip(found, out)
+    ]
+    return [(rel, folder, size) for (rel, folder), size in zip(found, sizes)]
+
+
+def phone_folders(adb, serial, parent=""):
+    """Only the folders from phone_entries, as (path, bytes)."""
+    return [(rel, size) for rel, folder, size in phone_entries(adb, serial, parent) if folder]
 
 
 def index_script(names):
@@ -316,7 +331,8 @@ def _copy(adb, source, root, folders, missing, records, state, journal, check, r
             d = d / part
             if d.is_symlink():
                 raise MigrationError("Unsafe local folder: " + folder)
-        d.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # A chosen file needs only its parent folder; a chosen folder is made even if empty.
+        (d.parent if folder in records else d).mkdir(parents=True, exist_ok=True, mode=0o700)
     total = sum(x["bytes"] for x in records.values())
     done = sent = 0
     start = time.monotonic()

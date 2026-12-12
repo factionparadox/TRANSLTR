@@ -8,10 +8,10 @@ from migrate import FOLDERS, tree_hash, save_json
 
 
 def check_folder(folder):
-    """A folder on the phone's shared storage, relative to /sdcard.
+    """A folder or file on the phone's shared storage, relative to /sdcard.
 
-    Any ordinary folder may be chosen, at any depth, but never Android/ (app
-    internals), hidden top-level folders, or paths that climb out of /sdcard.
+    Anything ordinary may be chosen, at any depth, but never Android/ (app
+    internals), hidden top-level items, or paths that climb out of /sdcard.
     """
     p = PurePosixPath(folder) if isinstance(folder, str) and folder else None
     if (
@@ -28,13 +28,14 @@ def check_folder(folder):
 
 
 def inside(name, folders):
-    return any(name.startswith(f + "/") for f in folders)
+    """Whether a file belongs to one of the chosen folders, or is a chosen file itself."""
+    return any(name == f or name.startswith(f + "/") for f in folders)
 
 
 def normalise(folders):
     """Checked and de-duplicated, dropping folders already inside another chosen one."""
     chosen = list(dict.fromkeys(check_folder(f) for f in folders))
-    return [f for f in chosen if not inside(f, [o for o in chosen if o != f])]
+    return [f for f in chosen if not any(f.startswith(o + "/") for o in chosen if o != f)]
 
 
 class MigrationError(RuntimeError):
@@ -269,7 +270,8 @@ class USBADB:
         p = shlex.quote("/sdcard/" + folder)
         result = self.raw(
             serial,
-            f"if [ -d {p} ]; then du -sk {p}; elif [ -e {p} ]; then echo INVALID; else echo ABSENT; fi",
+            f"if [ -L {p} ]; then echo INVALID; elif [ -d {p} ] || [ -f {p} ]; then du -sk {p}; "
+            f"elif [ -e {p} ]; then echo INVALID; else echo ABSENT; fi",
             timeout=180,
         )
         if result == "ABSENT":
