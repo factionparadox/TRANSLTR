@@ -3,7 +3,7 @@ import tempfile,time,tkinter as tk
 from pathlib import Path
 from unittest.mock import patch
 from desktop import App
-from test_resume import ResumeFake
+from test_source_backup import SourceFake
 
 def wait(root,condition):
     end=time.monotonic()+15
@@ -12,7 +12,7 @@ def wait(root,condition):
         if time.monotonic()>end:raise AssertionError('GUI timeout')
     root.update()
 with tempfile.TemporaryDirectory() as t:
-    root=tk.Tk();fake=ResumeFake(Path(t));app=App(root,fake)
+    root=tk.Tk();fake=SourceFake(Path(t));app=App(root,fake)
     music=fake.path('S24','/sdcard/Music/track with spaces.flac');music.write_bytes(b'x'*(9*1024**2))
     wait(root,lambda:len(app.labels)==2 and not app.scanning);app.parent.set(t);assert app.layout.get()=='resume';app.preflight();wait(root,lambda:app.plan is not None and not app.busy)
     with patch('desktop.messagebox.askyesno',return_value=True):app.start()

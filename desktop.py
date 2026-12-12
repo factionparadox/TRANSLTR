@@ -9,6 +9,7 @@ from engine import USBADB, default_pair, prepare, execute, FOLDERS
 from extensions import packages, transfer_apps, recover
 from structured import ADAPTERS, list_exports, transfer_export
 from resume import resume_restore
+from source_backup import source_backup
 
 HELP='''Prepare both phones (normal Android, not recovery or fastboot):
 S24: Settings → About phone → Software information → tap Build number 7 times. Settings → Developer options → USB debugging. If blocked, temporarily disable Auto Blocker in Security and privacy.
@@ -21,7 +22,7 @@ def gib(n): return f'{n/1024**3:.2f} GiB'
 class App:
     def __init__(self,root,adb=None):
         self.root=root; self.adb=adb or USBADB(); self.q=queue.Queue(); self.busy=False; self.scanning=False; self.devices=[]; self.labels={}; self.plan=None; self.stop=threading.Event(); self.initialized=False
-        root.title('Android migration · Desktop prototype v0.6'); root.geometry('1050x790'); root.minsize(790,660)
+        root.title('Android migration · Desktop prototype v0.7'); root.geometry('1050x790'); root.minsize(790,660)
         root.protocol('WM_DELETE_WINDOW',self.close)
         style=ttk.Style(root); style.configure('Title.TLabel',font=('TkDefaultFont',17,'bold')); style.configure('Section.TLabel',font=('TkDefaultFont',11,'bold'))
         shell=ttk.Frame(root,padding=14); shell.pack(fill='both',expand=True)
@@ -59,6 +60,7 @@ class App:
         controls=ttk.Frame(run); controls.pack(fill='x'); self.pre=ttk.Button(controls,text='Check readiness & space',command=self.preflight); self.pre.pack(side='left'); self.go=ttk.Button(controls,text='Begin verified transfer',command=self.start,state='disabled'); self.go.pack(side='left',padx=8); self.cancel=ttk.Button(controls,text='Stop after current operation',command=self.request_stop,state='disabled'); self.cancel.pack(side='left')
         extra=ttk.Frame(run); extra.pack(fill='x',pady=(5,0)); self.apps=ttk.Button(extra,text='Select and migrate apps…',command=self.list_apps); self.apps.pack(side='left'); self.recovery=ttk.Button(extra,text='Restore verified backup…',command=self.restore_backup); self.recovery.pack(side='left',padx=8); self.structured=ttk.Button(extra,text="Personal data & app backups…",command=self.structured_dialog); self.structured.pack(side="left")
         self.resume=ttk.Button(run,text="Resumable file restore…",command=self.resume_dialog); self.resume.pack(anchor="w",pady=(4,0))
+        self.source_resume=ttk.Button(run,text="Resume interrupted source backup…",command=self.source_resume_dialog);self.source_resume.pack(anchor="w",pady=(4,0))
         self.progress=ttk.Progressbar(run,mode='determinate',maximum=100); self.progress.pack(fill='x',pady=6)
         self.transfer_status=tk.StringVar(value=''); ttk.Label(run,textvariable=self.transfer_status,wraplength=960).pack(anchor='w',fill='x')
         self.summary=tk.StringVar(value='Select two ready devices. Destination files will be placed in new import subfolders.'); ttk.Label(run,textvariable=self.summary,wraplength=960).pack(anchor='w',fill='x')
@@ -103,7 +105,7 @@ class App:
         self.pre.configure(state='normal' if len(self.labels)>=2 else 'disabled')
     def set_busy(self,value):
         self.busy=value
-        for w in self.checks+self.layouts+[self.entry,self.browse,self.pre,self.refresh,self.apps,self.recovery,self.structured,self.resume]:w.configure(state='disabled' if value else 'normal')
+        for w in self.checks+self.layouts+[self.entry,self.browse,self.pre,self.refresh,self.apps,self.recovery,self.structured,self.resume,self.source_resume]:w.configure(state='disabled' if value else 'normal')
         for w in (self.src,self.dst):w.configure(state='disabled' if value else 'readonly')
         self.go.configure(state='disabled'); self.cancel.configure(state='disabled')
         if value:self.progress.configure(value=0);self.transfer_status.set('')
@@ -127,7 +129,7 @@ class App:
             try:
                 log=lambda s:self.q.put(('log',s)); prog=lambda n,t:self.q.put(('progress',(n,t)))
                 if layout=='resume':
-                    backup=execute(self.adb,p,log,self.stop.is_set,prog,backup_only=True)
+                    backup=source_backup(self.adb,p.source.serial,p.parent,p.folders,p.missing,report=log,progress=prog,stop=self.stop.is_set,telemetry=lambda data:self.q.put(('telemetry',data)))
                     log('Backup complete. Starting byte-resumable destination phase.');prog(0,1)
                     self.q.put(('resumedone',resume_restore(self.adb,p.target.serial,backup['backup'],report=log,progress=prog,stop=self.stop.is_set,telemetry=lambda data:self.q.put(('telemetry',data)))))
                 else:self.q.put(('complete',execute(self.adb,p,log,self.stop.is_set,prog,layout=layout)))
@@ -215,6 +217,18 @@ class App:
                 except Exception as e:self.q.put(('error',str(e)))
             threading.Thread(target=job,daemon=True).start()
         ttk.Button(w,text='Copy and verify selected export',command=submit).pack(pady=10)
+    def source_resume_dialog(self):
+        if self.busy or self.scanning:return
+        a=self.labels.get(self.source.get())
+        if not a:messagebox.showerror('Select source','Select the original source phone.',parent=self.root);return
+        path=filedialog.askdirectory(parent=self.root,title='Choose interrupted source backup directory',initialdir=self.parent.get())
+        if not path:return
+        if not messagebox.askyesno('Resume backup',f'Read-only backup from {a} into {path}? No destination writes will occur.',parent=self.root):return
+        self.invalidate();self.set_busy(True);self.stop.clear();self.cancel.configure(state='normal')
+        def job():
+            try:self.q.put(('backupdone',source_backup(self.adb,a,Path(path).parent,session=path,report=lambda x:self.q.put(('log',x)),progress=lambda n,t:self.q.put(('progress',(n,t))),stop=self.stop.is_set,telemetry=lambda x:self.q.put(('telemetry',x)))))
+            except Exception as e:self.q.put(('error',str(e)))
+        threading.Thread(target=job,daemon=True).start()
     def resume_dialog(self):
         if self.busy or self.scanning:return
         b=self.labels.get(self.target.get())
@@ -254,6 +268,8 @@ class App:
                     self.transfer_status.set(f"{value['file']} · {value['file_bytes']:,}/{value['file_total']:,} bytes · {value['rate']/1024**2:.2f} MiB/s · ETA {eta} · {value['phase']}")
                 elif kind=='appchoices':self.choose_apps(*value)
                 elif kind=='exportchoices':self.choose_export(*value)
+                elif kind=='backupdone':
+                    self.set_busy(False);self.invalidate();self.transfer_status.set('Source backup verified.');self.summary.set(f'Verified {value["files"]} source files. Use Resumable file restore to copy to destination.');self.logline('Local backup: '+value['backup']);self.root.after(100,self.scan)
                 elif kind=='resumedone':
                     self.set_busy(False);self.transfer_status.set('Verification complete.');self.invalidate();self.summary.set(f'Verified {value["files"]} files; {value["reused"]} reused; {value["newly_copied"]} copied.');self.logline('Resume journal: '+value['journal']);self.root.after(100,self.scan)
                 elif kind=='exportdone':

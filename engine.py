@@ -76,6 +76,20 @@ class USBADB:
         if result.returncode:
             raise MigrationError('Binary USB transfer failed: '+result.stderr.decode('utf-8','replace').strip())
         return result.stdout.decode('utf-8','replace').strip()
+    def binary_output(self, serial, script, timeout=90):
+        """Read raw bytes without a terminal or text decoding; check remote exit status."""
+        self.require(serial)
+        env=os.environ.copy()
+        for key in ('ADB_SERVER_SOCKET','ANDROID_ADB_SERVER_ADDRESS','ANDROID_ADB_SERVER_PORT'):
+            env.pop(key,None)
+        env['ADB_MDNS_AUTO_CONNECT']=''
+        try:
+            result=subprocess.run([self.executable,'-s',serial,'shell','-T',script],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=timeout,env=env)
+        except (OSError,subprocess.TimeoutExpired) as e:
+            raise MigrationError('Binary USB read interrupted.') from e
+        if result.returncode:
+            raise MigrationError('Binary USB read failed: '+result.stderr.decode('utf-8','replace').strip())
+        return result.stdout
     def shell(self,serial,*args,timeout=12): return self.run('shell','-T',shlex.join(args),serial=serial,timeout=timeout)
     def raw(self,serial,script,timeout=12): return self.run('shell','-T',script,serial=serial,timeout=timeout)
     def discover(self):

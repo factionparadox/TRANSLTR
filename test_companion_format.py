@@ -16,3 +16,8 @@ class CompanionFormatTests(unittest.TestCase):
         with self.assertRaises(MigrationError):self.check('calendar',[['test','','',1,86400000,'UTC',1]])
     def test_negative_omitted(self):
         with self.assertRaises(MigrationError):self.check('calendar',[],-1)
+
+    def test_calls(self):self.assertEqual(self.check('calls',[['123',123456,10,1,1]])['records'],1)
+    def test_unsupported_calls(self):
+        for r in [['123',123456,10,4,1],['123',123456,-10,1,1],['123',123456,10,1,False]]:
+            with self.assertRaises(MigrationError):self.check('calls',[r])
