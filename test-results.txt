@@ -1,3 +1,18 @@
+v0.6 final test run
+test_free_space_remaining (test_chunks.ChunkTests.test_free_space_remaining) ... ok
+test_mid_chunk_disconnect (test_chunks.ChunkTests.test_mid_chunk_disconnect) ... ok
+test_multiple_chunks_and_progress (test_chunks.ChunkTests.test_multiple_chunks_and_progress) ... ok
+test_oversize_refused (test_chunks.ChunkTests.test_oversize_refused) ... ok
+test_shell_binary_and_quoting (test_chunks.ChunkTests.test_shell_binary_and_quoting) ... ok
+test_shell_symlink_refusal (test_chunks.ChunkTests.test_shell_symlink_refusal) ... ok
+test_stop_between_chunks (test_chunks.ChunkTests.test_stop_between_chunks) ... ok
+test_wrong_prefix_refused (test_chunks.ChunkTests.test_wrong_prefix_refused) ... ok
+test_zero_length (test_chunks.ChunkTests.test_zero_length) ... ok
+test_contacts (test_companion_format.CompanionFormatTests.test_contacts) ... ok
+test_event (test_companion_format.CompanionFormatTests.test_event) ... ok
+test_negative_omitted (test_companion_format.CompanionFormatTests.test_negative_omitted) ... ok
+test_wrong_all_day (test_companion_format.CompanionFormatTests.test_wrong_all_day) ... ok
+test_wrong_contact_type (test_companion_format.CompanionFormatTests.test_wrong_contact_type) ... ok
 test_corruption (test_engine.EngineTest.test_corruption) ... ok
 test_disconnect_before_copy (test_engine.EngineTest.test_disconnect_before_copy) ... ok
 test_discovery_states (test_engine.EngineTest.test_discovery_states) ... ok
@@ -28,9 +43,9 @@ test_standard_layout_and_existing_files (test_layout.LayoutTests.test_standard_l
 test_existing_backup_refused (test_migrate.MigrationTests.test_existing_backup_refused) ... ok
 test_roundtrip_and_missing (test_migrate.MigrationTests.test_roundtrip_and_missing) ... Backing up Music
 Backup complete: 1 files. Absent folders: ['DCIM']
-Restoring into NEW directory /sdcard/Download/Migration-3fb5dfc48f25 (no existing media overwritten)
+Restoring into NEW directory /sdcard/Download/Migration-7dd8912bc81e (no existing media overwritten)
 ok
-test_same_device (test_migrate.MigrationTests.test_same_device) ... Verified 1 files by SHA-256 read-back. Destination: /sdcard/Download/Migration-3fb5dfc48f25
+test_same_device (test_migrate.MigrationTests.test_same_device) ... Verified 1 files by SHA-256 read-back. Destination: /sdcard/Download/Migration-7dd8912bc81e
 Backing up Music
 ok
 test_serial_dispatch (test_migrate.MigrationTests.test_serial_dispatch) ... ok
@@ -56,11 +71,20 @@ test_space (test_structured.TestStructured.test_space) ... ok
 test_transfer (test_structured.TestStructured.test_transfer) ... ok
 
 ----------------------------------------------------------------------
-Ran 49 tests in 0.184s
+Ran 63 tests in 0.189s
 
 OK
 Backup complete: 1 files. Absent folders: []
+=== gui_smoke.py ===
 GUI smoke test passed: auto-detection, selections, preflight, confirmation and verified copy (simulated hardware).
+=== gui_extensions_smoke.py ===
 GUI extension smoke test passed: app list, explicit selection, installation, backup recovery, progress (simulated hardware).
+=== gui_structured_smoke.py ===
 GUI structured smoke test passed: discovery, explicit file selection, verified export, import-pending status (simulated hardware).
+=== gui_resume_smoke.py ===
 GUI resume smoke test passed: new restore and reuse of verified files (simulated hardware).
+=== gui_chunked_smoke.py ===
+GUI default chunked smoke test passed: backup, multi-chunk transfer, verified destination (simulated phones).
+=== Companion Java syntax (not Android compilation) ===
+Java syntax parse passed (no Android type-check or APK build). 
+Manifest XML parsed; no INTERNET permission declared.

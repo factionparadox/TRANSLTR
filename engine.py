@@ -62,6 +62,20 @@ class USBADB:
         except subprocess.TimeoutExpired as e: raise MigrationError('ADB did not respond. Check the USB cables and phone screens.') from e
         if result.returncode: raise MigrationError((result.stderr or result.stdout or f'ADB returned {result.returncode}').strip())
         return result.stdout.strip()
+    def binary_input(self, serial, script, data, timeout=90):
+        """Send binary stdin through a non-PTY ADB shell; preserve remote exit status."""
+        self.require(serial)
+        env=os.environ.copy()
+        for key in ('ADB_SERVER_SOCKET','ANDROID_ADB_SERVER_ADDRESS','ANDROID_ADB_SERVER_PORT'):
+            env.pop(key,None)
+        env['ADB_MDNS_AUTO_CONNECT']=''
+        try:
+            result=subprocess.run([self.executable,'-s',serial,'shell','-T',script],input=data,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=timeout,env=env)
+        except (OSError,subprocess.TimeoutExpired) as e:
+            raise MigrationError('Binary USB transfer interrupted; partial file retained.') from e
+        if result.returncode:
+            raise MigrationError('Binary USB transfer failed: '+result.stderr.decode('utf-8','replace').strip())
+        return result.stdout.decode('utf-8','replace').strip()
     def shell(self,serial,*args,timeout=12): return self.run('shell','-T',shlex.join(args),serial=serial,timeout=timeout)
     def raw(self,serial,script,timeout=12): return self.run('shell','-T',script,serial=serial,timeout=timeout)
     def discover(self):
@@ -163,7 +177,7 @@ def destination_layout(adb,target,folders,layout,checkpoint,paths=None):
             paths[folder]=base+'/'+folder
     return paths
 
-def execute(adb,plan,report=lambda s:None,stop=lambda:False,progress=lambda n,t:None,layout='staged'):
+def execute(adb,plan,report=lambda s:None,stop=lambda:False,progress=lambda n,t:None,layout='staged',backup_only=False):
     source,target=plan.source.serial,plan.target.serial
     def checkpoint():
         if stop(): raise MigrationError('Stopped between operations. Existing backup and any copied files are retained.')
@@ -191,6 +205,9 @@ def execute(adb,plan,report=lambda s:None,stop=lambda:False,progress=lambda n,t:
         checkpoint(); done=actual; progress(done,3*max(actual,1))
         if not hashes: raise MigrationError('Selected folders contain no files; backup retained.')
         if adb.free(target)<actual+16*1024**2 or shutil.disk_usage(root).free<largest+16*1024**2: raise MigrationError('Insufficient free space after actual backup; no phone files written.')
+        if backup_only:
+            result={'status':'backup ready','backup':str(root),'files':len(hashes),'bytes':actual,'destination':None}
+            save_json(root/'result.json',result); report('Local backup ready; no destination files written.'); return result
         destination_layout(adb,target,plan.folders,layout,checkpoint,destinations)
         remote=(next(iter(destinations.values())).rsplit('/',1)[0] if layout=='staged' else 'Standard Android folders')
         save_json(root/'result.json',{'status':'incomplete','destination':remote,'destinations':destinations,'verified_folders':verified})

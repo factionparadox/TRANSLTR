@@ -27,7 +27,7 @@ with tempfile.TemporaryDirectory() as t:
     button=next(w for w in descendants(root) if w.winfo_class()=='TButton' and w.cget('text')=='Install selected apps')
     with patch('desktop.messagebox.askyesno',return_value=True): button.invoke()
     wait(root,lambda:not app.busy and '1 installed' in app.summary.get()); assert fake.installs[0][0]=='FP6';assert float(app.progress['value'])==100
-    wait(root,lambda:not app.scanning); app.preflight(); wait(root,lambda:app.plan is not None and not app.busy)
+    wait(root,lambda:not app.scanning); app.layout.set('media'); app.preflight(); wait(root,lambda:app.plan is not None and not app.busy)
     with patch('desktop.messagebox.askyesno',return_value=True):app.start()
     wait(root,lambda:not app.busy and 'Verified 1 files' in app.summary.get())
     backup=next(Path(t).glob('Android-migration-*')); wait(root,lambda:not app.scanning)

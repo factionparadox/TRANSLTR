@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory() as t:
     root=tk.Tk(); app=App(root,Fake(Path(t)))
     wait(root,lambda: len(app.labels)==2 and not app.scanning)
     assert app.labels[app.source.get()]=='S24' and app.labels[app.target.get()]=='FP6'
-    app.parent.set(t);app.preflight();wait(root,lambda: app.plan is not None and not app.busy)
+    app.parent.set(t);app.layout.set('media');app.preflight();wait(root,lambda: app.plan is not None and not app.busy)
     assert str(app.go['state'])=='normal'
     with patch('desktop.messagebox.askyesno',return_value=True):app.start()
     wait(root,lambda: not app.busy and 'Verified 1 files' in app.summary.get())

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""File-level resumable restore of a fully verified host backup."""
+"""Byte-offset resumable restore of a fully verified host backup."""
 from pathlib import Path, PurePosixPath
-import hashlib, json, re, shlex, time, uuid
+import hashlib, json, re, shlex, time, uuid, fcntl
+from chunks import transfer_partial
 from engine import MigrationError, FOLDERS
 from extensions import inspect_backup
 from migrate import save_json
@@ -31,7 +32,15 @@ def remote_hash(adb,target,path):
     if not m:raise MigrationError('Unexpected remote SHA-256 response.')
     return m.group(1).lower()
 
-def resume_restore(adb,target,root,session=None,report=lambda s:None,progress=lambda n,t:None,stop=lambda:False):
+def resume_restore(adb,target,root,session=None,report=lambda s:None,progress=lambda n,t:None,stop=lambda:False,telemetry=lambda x:None):
+    # Host-side exclusive lock serializes restores of the same backup.
+    root=Path(root).resolve()
+    with (root/'.restore.lock').open('a') as lock:
+        try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError as e: raise MigrationError('Another restore is using this backup.') from e
+        return _resume_restore(adb,target,root,session,report,progress,stop,telemetry)
+
+def _resume_restore(adb,target,root,session,report,progress,stop,telemetry):
     root,m=inspect_backup(root)
     paths={k:safe_relative(k) for k in m['files']}
     signature=manifest_digest(root)
@@ -51,9 +60,9 @@ def resume_restore(adb,target,root,session=None,report=lambda s:None,progress=la
             adb.require(target);adb.shell(target,'mkdir','-p','/sdcard/'+folder);adb.shell(target,'mkdir','/sdcard/'+folder+'/Migration-'+token)
         save_json(session,state)
     if not ID.fullmatch(token):raise MigrationError('Invalid resume identifier.')
-    total=sum(v['bytes'] for v in m['files'].values()); done=0; newly=0; skipped=0; start=time.monotonic(); verified=[]
+    total=sum(v['bytes'] for v in m['files'].values()); done=0; newly=0; skipped=0; start=time.monotonic(); verified=[]; transmitted=0
     def check():
-        if stop():raise MigrationError('Stopped between files; resume using the saved journal.')
+        if stop():raise MigrationError('Stopped; resume using the saved journal.')
         adb.require(target)
     try:
         progress(0,max(total,1));state['verified']=verified;state['status']='incomplete';save_json(session,state)
@@ -65,22 +74,25 @@ def resume_restore(adb,target,root,session=None,report=lambda s:None,progress=la
                 if remote_hash(adb,target,final)!=info['sha256']:raise MigrationError('Existing file conflicts; not overwritten: '+final)
                 skipped+=1
             else:
-                if adb.free(target)<info['bytes']+MARGIN:raise MigrationError('Insufficient destination space for next file.')
                 adb.shell(target,'mkdir','-p',parent)
-                temp=parent+'/.migration-'+uuid.uuid4().hex+'.part'
-                if exists(adb,target,temp):raise MigrationError('Unexpected temporary path collision.')
+                # Deterministic name tied to this manifest and relative path.
+                temp=parent+'/.migration-'+hashlib.sha256((token+'\0'+key).encode()).hexdigest()+'.part'
                 report('Copying '+key)
-                adb.run('push',str(local),temp,serial=target,timeout=None)
-                check()
-                if remote_hash(adb,target,temp)!=info['sha256']:raise MigrationError('Temporary file hash mismatch; retained: '+temp)
+                def update(offset,delta):
+                    nonlocal transmitted
+                    transmitted+=delta
+                    rate=transmitted/max(time.monotonic()-start,.001)
+                    progress(done+offset,max(total,1))
+                    telemetry({'file':key,'file_bytes':offset,'file_total':info['bytes'],'bytes':done+offset,'total':total,'rate':rate,'eta':(total-done-offset)/rate if rate else None,'phase':'copying (not yet verified)'})
+                transfer_partial(adb,target,local,temp,info,exists,remote_hash,check,update)
                 # Do not replace a file that appeared in the meantime; retain the temp if there is a conflict.
                 if exists(adb,target,final):raise MigrationError('Destination appeared during transfer; not overwritten.')
                 adb.shell(target,'mv','-n','-T',temp,final)
                 if not exists(adb,target,final) or remote_hash(adb,target,final)!=info['sha256']:raise MigrationError('Final file could not be verified.')
                 newly+=1
             verified.append(key);done+=info['bytes'];save_json(session,state);progress(done,max(total,1))
-            elapsed=max(time.monotonic()-start,.001); rate=done/elapsed; eta=(total-done)/rate if rate else 0
-            report(f'{len(verified)}/{len(paths)} verified; effective rate {rate/1024**2:.2f} MiB/s; estimated {eta:.0f}s remaining (file-boundary estimate).')
+            elapsed=max(time.monotonic()-start,.001); rate=transmitted/elapsed; eta=(total-done)/rate if rate else 0
+            report(f'{len(verified)}/{len(paths)} verified; effective rate {rate/1024**2:.2f} MiB/s; estimated {eta:.0f}s remaining (includes verification overhead).')
         state.update(status='verified',files=len(verified),newly_copied=newly,reused=skipped);state.pop('error',None);save_json(session,state)
         return {'files':len(verified),'destination':'Standard folders / Migration-'+token,'backup':str(root),'journal':str(session),'reused':skipped,'newly_copied':newly}
     except Exception as e:

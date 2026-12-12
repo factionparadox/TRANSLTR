@@ -21,6 +21,8 @@ ADAPTERS = {
     'calls': Adapter('Call history (SMS Import / Export)', ('.json',), 'In SMS Import / Export on Samsung, grant requested permissions and export call logs (unencrypted JSON) to internal Download.', 'In SMS Import / Export on Fairphone, import call logs from the JSON; grant permissions as requested. Check recent and older calls. Imports may create duplicates.', 'https://github.com/tmo1/sms-ie'),
     'catima': Adapter('Catima loyalty cards', ('.zip',), 'In Catima on Samsung, choose menu > Import/Export, export a ZIP backup to internal Download. A password-protected ZIP is accepted but cannot be inspected.', 'In Catima on Fairphone choose Import/Export and import the ZIP, entering your password if set. Check card count and sample barcodes; inspect existing cards before importing.', 'https://catima.app/faq/'),
     'musicolet': Adapter('Musicolet settings and playlists', (), 'Use Musicolet’s own backup feature on Samsung. Save or copy the backup file to internal Download. Choose only the backup Musicolet created.', 'After copying your music, use Musicolet’s restore feature and select this backup. Check playlists and remap missing tracks if necessary.', 'https://krosbits.in/musicolet/docs/privacy_policy/musicolet_policy.htm'),
+    'companion_contacts': Adapter('Companion preview — basic contact JSON', ('.json',), 'Requires a separately built and tested companion APK (source in companion/). Export basic contacts to local Download; retain a full VCF backup.', 'Open the companion on the destination, choose Import basic contacts locally, select the copied JSON, and approve the import. Provider acceptance is not yet hardware verified; check actual records.', 'https://developer.android.com/identity/providers/contacts-provider'),
+    'companion_calendar': Adapter('Companion preview — simple event JSON', ('.json',), 'Requires a separately built and tested companion APK (source in companion/). Export simple events to local Download; retain a full ICS backup.', 'Open the companion on the destination, choose Import into a local calendar and select the copied JSON. Requires exactly one writable local calendar. Verify events afterwards.', 'https://developer.android.com/identity/providers/calendar-provider'),
 }
 
 BASE='/sdcard/Download/'
@@ -63,6 +65,27 @@ def validate(key,path):
                 starts+=line==b'BEGIN:'+token; ends+=line==b'END:'+token
         if not starts or starts!=ends: raise MigrationError('Expected balanced '+token.decode()+' records.')
         return {'structure':'basic markers checked','records':starts}
+    if key in ('companion_contacts','companion_calendar'):
+        if path.stat().st_size>32*1024**2:raise MigrationError('Companion export exceeds size limit.')
+        try:
+            data=json.loads(path.read_text(encoding='utf-8'))
+            kind='contacts' if key=='companion_contacts' else 'calendar'
+            if not isinstance(data,dict) or data.get('format')!='localmigration/1' or data.get('kind')!=kind:raise ValueError('wrong format')
+            records=data['records']; omitted=data['omitted']
+            if not isinstance(records,list) or len(records)>20000 or type(omitted) is not int or omitted<0:raise ValueError('invalid records')
+            def text(x):return isinstance(x,str) and len(x)<=65536
+            for row in records:
+                if not isinstance(row,list):raise ValueError('invalid record')
+                if kind=='contacts':
+                    if not 0<len(row)<=500:raise ValueError('invalid contact')
+                    for field in row:
+                        if not isinstance(field,list) or not field or type(field[0]) is not int or field[0] not in (0,1,2) or len(field)!=(10 if field[0]==0 else 4) or not all(text(x) for x in field[1:]):raise ValueError('invalid contact field')
+                        if field[0]>0 and field[2]:int(field[2])
+                else:
+                    if len(row)!=7 or not all(text(row[i]) for i in (0,1,2,5)) or not row[5] or any(type(row[i]) is not int for i in (3,4,6)) or row[4]<=row[3] or row[6] not in (0,1):raise ValueError('invalid event')
+                    if row[6] and (row[5]!='UTC' or row[3]%86400000 or row[4]%86400000):raise ValueError('invalid all-day event')
+        except (ValueError,TypeError,KeyError,UnicodeError) as e:raise MigrationError('Invalid companion export structure.') from e
+        return {'structure':'Companion preview JSON checked; provider import not verified','records':len(records),'omitted':omitted}
     if key=='calls':
         try:
             with path.open(encoding='utf-8-sig') as f: data=json.load(f)
