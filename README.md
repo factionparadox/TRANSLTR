@@ -10,7 +10,7 @@ Independent GPL-3.0-or-later local Linux application. Development build; not har
 
 ## Version and history
 
-Current version: **0.15.0**. The Git history reconstructs ten development snapshots from the original archives; those tags are not original historical commits or release certifications. Earlier backup directory names, journals, format identifiers and vault behaviour are intentionally unchanged. The new package conflicts with the former `android-migration` package; remove the old package before installing if your package manager asks. Keep your backup vault separately.
+Current version: **0.16.0**. The Git history reconstructs ten development snapshots from the original archives; those tags are not original historical commits or release certifications. Earlier backup directory names, journals, format identifiers and vault behaviour are intentionally unchanged. The new package conflicts with the former `android-migration` package; remove the old package before installing if your package manager asks. Keep your backup vault separately.
 
 See [CHANGELOG.md](CHANGELOG.md) for snapshot history and [CONTRIBUTING.md](CONTRIBUTING.md) for development and publication.
 
@@ -41,7 +41,7 @@ This protects stored backups while locked, not against a compromised or privileg
 
 ## Linux packages
 
-* Debian/Ubuntu: `sudo apt install ./transltr_0.15.0-1_all.deb` from the package directory. Tested package construction and extraction on Debian, not a clean dependency installation.
+* Debian/Ubuntu: `sudo apt install ./transltr_0.16.0-1_all.deb` from the package directory. Tested package construction and extraction on Debian, not a clean dependency installation.
 * Arch: extract the separate Arch build bundle, enter its directory and run `makepkg -si` as a normal user. The recipe declares dependencies and verifies the bundled source checksum. `makepkg` is unavailable in the development environment; this recipe has not been built by Arch's toolchain here.
 * Other Linux: extract source and run `python3 desktop.py` after installing Python 3.11+, GTK 4 with PyGObject, ADB, gocryptfs and FUSE. `sh packaging/install-tree.sh STAGING_ROOT` stages the application, launcher, desktop entry, icon and docs for your own packaging. Do not run it against the live filesystem root.
 
@@ -80,6 +80,14 @@ Use **Resume interrupted source backup** for the saved source directory containi
 Choose **Select and migrate apps**. Missing third-party apps appear with package ID, name (when resolvable) and a raster icon (when supported). The program uses `pm path`, copies the base APK temporarily, and calls `aapt2 dump badging` or `aapt dump badging` locally; it never executes the APK. The scan can be slow and skips base APKs larger than 256 MiB. Adaptive/vector icons, split-only resources, missing metadata and localized labels may be unresolved; generic icons and package IDs are displayed instead. No online metadata lookup or SDK download occurs. Temporary APKs are removed after inspection. The app list does not classify applications by privacy; deselect any you don't want. Nothing is selected by default.
 
 Confirmed installation extracts base and split APKs and records hashes. Existing packages are skipped and ADB's `-R` option prevents replacement. Installation is not proof of app launch or account compatibility. Private data, authentication tokens, DRM, banking and credentials cannot be cloned by this process. APK copies and reports remain in the host backup folder.
+
+## Everything in one Transfer
+
+Under the file browser, **Also move** has tick boxes for **Contacts**, **Call history**, **Calendars**, **Text messages** and **Apps**, all ticked to begin with. One press of **Transfer** copies your chosen files, then copies those phone to phone, like Samsung's Smart Switch:
+
+* Contacts, call history, calendars and text messages are read from the old phone's own databases and added to the new phone's, through Android's `content` command over USB. Nothing is installed on either phone and nothing on either phone is changed or deleted; records are only added. Running it again adds nothing twice. Calendar events go into a new local calendar called "From the old phone". Contact photos and group memberships are not copied, nor are picture messages (MMS).
+* Apps: every app on the old phone that the new one doesn't have is installed. Only the apps, not their data or sign-ins.
+* Phone makers can restrict what USB access may read or write. `transltr-check` shows which of these your old phone allows. Anything blocked is reported at the end, and can still be moved with **Contacts, messages & more…** (an export and import with an app). Many phones only let their SMS app add messages; if so, TRANSLTR says so and the SMS Import / Export route remains.
 
 ## Leaving Google: what a USB copy cannot move
 

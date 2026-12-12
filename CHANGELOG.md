@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.16.0
+
+- One Transfer now moves everything it can, like Smart Switch: your chosen files, then contacts, call history, calendars, text messages and apps, phone to phone. Each has a tick box under **Also move**, ticked to begin with.
+- Contacts, call history, calendars and text messages are copied through Android's `content` command, with nothing installed on either phone. Only additions are made; a second run adds nothing twice. Calendar events go into a local "From the old phone" calendar with their reminders.
+- Apps: every app the new phone lacks is installed (apps only, not their data).
+- Anything a phone blocks is reported at the end without stopping the rest; the export route in **Contacts, messages & more…** remains.
+- `transltr-check` reports whether the old phone lets each kind of data be read.
+- Fix: **To** could switch to the same phone as **From** when a phone dropped out of the list for a moment, greying out Transfer. The chosen pair is now remembered and the two can never be the same phone.
+
+
 ## 0.15.0
 
 - **What to move** is now a browser of the source phone's storage, starting at its root with nothing ticked: open folders, go back up, and tick any folders or single files at any depth, with a running total of what is ticked. Your own folders (a music collection, an app's export folder) are there to choose or leave alone.

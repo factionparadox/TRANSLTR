@@ -29,6 +29,7 @@ from reconnect import identity, journalled, phase_ready  # noqa: E402
 from resume import resume_restore  # noqa: E402
 from source_backup import phone_entries, source_backup  # noqa: E402
 from structured import ADAPTERS, list_exports, transfer_export  # noqa: E402
+from personal import copy_personal, summary_line  # noqa: E402
 from vault import Vault, VaultError  # noqa: E402
 
 APP_ID = "io.github.factionparadox.Transltr"
@@ -57,6 +58,13 @@ eSIM: if your mobile plan is an eSIM, ask your carrier how to move it before res
 
 
 NAMES = {"DCIM": "Camera (DCIM)", "Download": "Downloads"}
+EXTRAS = (
+    ("contacts", "Contacts"),
+    ("calls", "Call history"),
+    ("calendars", "Calendars"),
+    ("messages", "Text messages"),
+    ("apps", "Apps"),
+)
 DEFAULT_FOLDERS = ("DCIM", "Pictures", "Movies", "Music", "Documents", "Download", "Recordings")
 
 
@@ -349,7 +357,7 @@ class App:
         window.set_icon_name("transltr")
         window.connect("close-request", self.on_close)
         header = Gtk.HeaderBar()
-        header.set_title_widget(label("TRANSLTR · v0.15.0", "heading", wrap=False))
+        header.set_title_widget(label("TRANSLTR · v0.16.0", "heading", wrap=False))
         window.set_titlebar(header)
         self.help_button = button("How to connect", lambda: inform(self.window, "Phone preparation", HELP))
         header.pack_end(self.help_button)
@@ -446,6 +454,15 @@ class App:
         row.append(self.clear_button)
         self.browser_box.append(row)
         data.append(self.browser_box)
+        extras = Gtk.Box(spacing=14)
+        extras.append(label("Also move:", wrap=False))
+        self.extras = {}
+        for key, text in EXTRAS:
+            check = Gtk.CheckButton(label=text, active=True)
+            check.connect("toggled", lambda *_: self.invalidate())
+            extras.append(check)
+            self.extras[key] = check
+        data.append(extras)
         where = label("", dim=True)
         self.where = text_value(where)
         data.append(where)
@@ -798,9 +815,19 @@ class App:
 
         run_in_background(job)
 
-    def remember_selection(self, *_):
+    def remember_selection(self, dropdown=None, *_):
         if self._updating:
             return
+        a, b = self.labels.get(self.source.get()), self.labels.get(self.target.get())
+        if a and a == b:
+            # The same phone in both: the other box takes the phone this one had.
+            old_src, old_dst = self.remembered_pair
+            self._updating = True
+            if dropdown is self.dst:
+                self.source.set({v: k for k, v in self.labels.items()}.get(old_dst, ""))
+            else:
+                self.target.set({v: k for k, v in self.labels.items()}.get(old_src, ""))
+            self._updating = False
         source = self.labels.get(self.source.get())
         if source and source != self.listed_for and not self.busy:
             self.phone_changed(source)
@@ -811,10 +838,10 @@ class App:
         self.invalidate()
 
     def update_devices(self, devices):
-        old_pair = (
-            self.labels.get(self.source.get()) or self.remembered_pair[0],
-            self.labels.get(self.target.get()) or self.remembered_pair[1],
-        )
+        # The remembered choice is the truth; the drop-downs only show it. (A drop-down
+        # that loses its phone for a moment jumps to the first one, which once made
+        # From and To the same phone.)
+        old_pair = self.remembered_pair
         old = {(d.serial, d.state, d.model, d.manufacturer) for d in self.devices}
         self.devices = devices
         if old != {(d.serial, d.state, d.model, d.manufacturer) for d in devices}:
@@ -830,6 +857,14 @@ class App:
             if all(s in reverse for s in auto):
                 old_pair = auto
                 self.initialized = True
+        ready_serials = list(reverse)
+        src, dst = old_pair
+        if src not in reverse:
+            src = default_pair(devices)[0] or next((x for x in ready_serials if x != dst), None)
+        if dst not in reverse or dst == src:
+            auto = default_pair(devices)[1]
+            dst = auto if auto and auto != src else next((x for x in ready_serials if x != src), None)
+        old_pair = (src, dst)
         self.remembered_pair = old_pair
         names = list(self.labels)
         self._updating = True
@@ -858,6 +893,7 @@ class App:
         self.busy = value
         for w in (
             [self.browser_box]
+            + list(self.extras.values())
             + self.layouts
             + [
                 self.reconnect_check,
@@ -943,6 +979,21 @@ class App:
         parent = self.checked_path(self.parent.get())
         if not parent:
             return
+        if not self.chosen and not self.extras_chosen():
+            error(self.window, "Nothing ticked", "Tick at least one folder, file or kind of data to move.")
+            return
+        if not self.chosen:
+            src = next(d for d in self.devices if d.serial == a)
+            dst = next(d for d in self.devices if d.serial == b)
+            if confirm(
+                self.window,
+                "Start the transfer?",
+                f"Copy your {self.extras_text()} from {src.label} to {dst.label}. "
+                "Nothing on either phone is changed or deleted; records already on the new phone are not copied twice.",
+            ):
+                self.begin("Transferring…")
+                self.run_phases(src, dst, None, None, files=False)
+            return
         found = unfinished(parent, a, b)
         if found and confirm(
             self.window,
@@ -954,6 +1005,13 @@ class App:
             return self.continue_transfer(found)
         self.auto_start = True
         self.preflight()
+
+    def extras_chosen(self):
+        return [k for k, check in self.extras.items() if check.get_active()]
+
+    def extras_text(self):
+        names = [text.lower() for key, text in EXTRAS if key in self.extras_chosen()]
+        return ", ".join(names[:-1]) + (" and " if len(names) > 1 else "") + names[-1] if names else ""
 
     def continue_transfer(self, found):
         a, b = self.pair()
@@ -983,7 +1041,8 @@ class App:
             f"Files go into {location}. Nothing on the {p.source.label} is changed or deleted, "
             "and nothing already on the new phone is overwritten: if a different file has the same name, "
             'the copy is saved alongside it as "name (2)".\n\n'
-            "Keep both phones plugged in and unlocked. If a cable comes out, plug it back in and it carries on.",
+            + (f"Then your {self.extras_text()} are copied too.\n\n" if self.extras_chosen() else "")
+            + "Keep both phones plugged in and unlocked. If a cable comes out, plug it back in and it carries on.",
         ):
             self.phase.set("")
             return
@@ -1003,26 +1062,59 @@ class App:
 
         run_in_background(job)
 
-    def run_phases(self, src, dst, backup, journal, backup_done=False, plan=None):
-        """Step 1: back up the source into the vault. Step 2: restore to the destination."""
+    def run_phases(self, src, dst, backup, journal, backup_done=False, plan=None, files=True):
+        """Files: back up the source into the vault, then restore to the destination.
+        Then contacts, call history, calendars, text messages and apps, phone to phone."""
         options = self.recovery_options()
+        extras = self.extras_chosen()
+        parent = self.checked_path(self.parent.get())
         log = lambda s: self.q.put(("log", s))
         prog = lambda n, t: self.q.put(("progress", (n, t)))
         tele = lambda data: self.q.put(("telemetry", data))
+        steps = (2 if files else 0) + (1 if extras else 0)
 
         def job():
+            outcome = {"files": None, "extras": {}, "apps": None}
             try:
-                folder = backup
-                if not backup_done:
-                    self.q.put(("phase", f"Step 1 of 2 · Copying from the {src.label} to this computer"))
-                    phase_ready(self.adb, identity(src), **options)
-                    result = journalled(
-                        lambda session, created: source_backup(
+                if files:
+                    folder = backup
+                    if not backup_done:
+                        self.q.put(
+                            ("phase", f"Step 1 of {steps} · Copying from the {src.label} to this computer")
+                        )
+                        phase_ready(self.adb, identity(src), **options)
+                        result = journalled(
+                            lambda session, created: source_backup(
+                                self.adb,
+                                src.serial,
+                                plan.parent if plan else None,
+                                plan.folders if plan else (),
+                                plan.missing if plan else (),
+                                session=session,
+                                report=log,
+                                progress=prog,
+                                stop=self.stop.is_set,
+                                telemetry=tele,
+                                on_created=created,
+                            ),
                             self.adb,
-                            src.serial,
-                            plan.parent if plan else None,
-                            plan.folders if plan else (),
-                            plan.missing if plan else (),
+                            identity(src),
+                            session=backup,
+                            **options,
+                        )
+                        folder = result["backup"]
+                        if result.get("not_included"):
+                            self.q.put(("notincluded", len(result["not_included"])))
+                    prog(0, 1)
+                    self.q.put(
+                        ("phase", f"Step 2 of {steps} · Copying to the {dst.label} and checking every file")
+                    )
+                    phase_ready(self.adb, identity(dst), **options)
+                    outcome["files"] = journalled(
+                        lambda session, created: resume_restore(
+                            self.adb,
+                            dst.serial,
+                            folder,
                             session=session,
                             report=log,
                             progress=prog,
@@ -1031,34 +1123,41 @@ class App:
                             on_created=created,
                         ),
                         self.adb,
-                        identity(src),
-                        session=backup,
+                        identity(dst),
+                        session=journal,
                         **options,
                     )
-                    folder = result["backup"]
-                    if result.get("not_included"):
-                        self.q.put(("notincluded", len(result["not_included"])))
-                prog(0, 1)
-                self.q.put(("phase", f"Step 2 of 2 · Copying to the {dst.label} and checking every file"))
-                phase_ready(self.adb, identity(dst), **options)
-                done = journalled(
-                    lambda session, created: resume_restore(
-                        self.adb,
-                        dst.serial,
-                        folder,
-                        session=session,
-                        report=log,
-                        progress=prog,
-                        stop=self.stop.is_set,
-                        telemetry=tele,
-                        on_created=created,
-                    ),
-                    self.adb,
-                    identity(dst),
-                    session=journal,
-                    **options,
-                )
-                self.q.put(("resumedone", done))
+                if extras:
+                    self.q.put(("phase", f"Step {steps} of {steps} · Copying your {self.extras_text()}"))
+                    prog(0, 1)
+                    phase_ready(self.adb, identity(src), **options)
+                    phase_ready(self.adb, identity(dst), **options)
+                    personal = [k for k in extras if k != "apps"]
+                    outcome["extras"] = copy_personal(
+                        self.adb, src.serial, dst.serial, personal, report=log, stop=self.stop.is_set
+                    )
+                    if "apps" in extras and not self.stop.is_set():
+                        try:
+                            missing = sorted(
+                                packages(self.adb, src.serial, True) - packages(self.adb, dst.serial)
+                            )
+                            log(f"Apps: {len(missing)} on the old phone that the new one doesn't have.")
+                            outcome["apps"] = {"results": {}}
+                            if missing:
+                                outcome["apps"] = transfer_apps(
+                                    self.adb,
+                                    src.serial,
+                                    dst.serial,
+                                    missing,
+                                    parent,
+                                    log,
+                                    prog,
+                                    self.stop.is_set,
+                                )
+                        except Exception as e:  # reported; the files and other data are already done
+                            log("Apps: not copied — " + str(e).split("\n")[0])
+                            outcome["apps"] = {"results": {}, "error": str(e).split("\n")[0]}
+                self.q.put(("everythingdone", outcome))
             except Exception as e:
                 self.q.put(("error", str(e)))
 
@@ -1667,6 +1766,36 @@ class App:
                     f'{value["destination"].split(" / ")[-1]} in Camera (DCIM), Music and the other folders you chose.'
                 )
             )
+        elif kind == "everythingdone":
+            lines = []
+            files = value["files"]
+            if files:
+                self.logline("Resume journal: " + files["journal"])
+                lines.append(
+                    f'Files: Verified {files["files"]} files; {files["reused"]} reused; {files["newly_copied"]} copied, '
+                    "each back in its original folder."
+                )
+            for key, result in value["extras"].items():
+                lines.append(f"{dict(EXTRAS)[key]}: {summary_line(result)}")
+            if value["apps"] is not None:
+                counts = {}
+                for r in value["apps"]["results"].values():
+                    counts[r["status"]] = counts.get(r["status"], 0) + 1
+                if value["apps"].get("error"):
+                    lines.append("Apps: not copied — " + value["apps"]["error"])
+                else:
+                    lines.append(
+                        "Apps: "
+                        + (", ".join(f"{v} {k}" for k, v in counts.items()) or "none needed")
+                        + " (apps only, not their data or sign-ins)"
+                    )
+            blocked = [k for k, r in value["extras"].items() if r["status"] == "not copied"]
+            if blocked:
+                lines.append("Anything not copied can still be moved with Contacts, messages & more….")
+            self.transfer_status.set("Verification complete." if files else "Done.")
+            self.phase.set("Done")
+            self.progress.set_fraction(1.0)
+            self.finish("\n".join(lines))
         elif kind == "personalcompare":
             self.logline(value["scope"])
             self.finish(
@@ -1883,7 +2012,7 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     path = setup_logging()
-    say(f"TRANSLTR 0.15.0 starting. Log: {path}")
+    say(f"TRANSLTR 0.16.0 starting. Log: {path}")
     GLib.set_prgname("transltr")
     application = Gtk.Application(application_id=APP_ID, flags=Gio.ApplicationFlags.NON_UNIQUE)
     state = {}

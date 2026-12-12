@@ -32,6 +32,7 @@ from chunks import (
     q,
 )
 from engine import USBADB, MigrationError, default_pair
+from personal import query
 from source_backup import index, list_files, pull_many, read_range
 
 NAME = "transltr-hardware-fixture.bin"
@@ -87,6 +88,21 @@ def probe(adb):
         check_tools(adb, serial)
     print("PASS: both phones are ready over USB and their shells have every command TRANSLTR uses.")
     return source, target
+
+
+def check_personal(adb, source):
+    """Read-only: can the old phone's contacts, calls, calendars and messages be read?"""
+    for name, uri, col in (
+        ("Contacts", "content://com.android.contacts/raw_contacts", "_id"),
+        ("Call history", "content://call_log/calls", "date"),
+        ("Calendars", "content://com.android.calendar/events", "dtstart"),
+        ("Text messages", "content://sms", "date"),
+    ):
+        try:
+            rows = query(adb, source, uri, [col])
+            print(f"PASS: {name} can be read ({len(rows)} found).")
+        except MigrationError as e:
+            print(f"BLOCKED: {name} can't be read over USB here ({str(e).splitlines()[0][:120]}).")
 
 
 def exercise_source(adb, source):
@@ -186,6 +202,7 @@ def main():
     try:
         adb = USBADB(a.adb)
         source, target = probe(adb)
+        check_personal(adb, source)
         if a.exercise:
             exercise_source(adb, source)
             exercise_target(adb, target)

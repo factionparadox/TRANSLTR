@@ -11,6 +11,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -99,6 +100,13 @@ class FakePhones:
         (bindir / "dd").symlink_to(shutil.which("dd"))
         # Android's /system/bin/sh is mksh.
         (bindir / "sh").symlink_to(shutil.which("mksh"))
+        # Android's `content` tool, faked in Python. The interpreter must be a real
+        # path under /usr, which is visible inside the phone's sandbox.
+        python = os.path.realpath(sys.executable)
+        (bindir / "content.py").write_text((HERE / "content.py").read_text())
+        content = bindir / "content"
+        content.write_text(f'#!/usr/bin/mksh\nexec {python} -I /phone/bin/content.py "$@"\n')
+        content.chmod(0o755)
         for name, body in (("getprop", GETPROP), ("am", AM), ("pm", PM)):
             p = bindir / name
             p.write_text(body)
@@ -146,6 +154,15 @@ class FakePhones:
             f"{n} {'3' if i['third_party'] else 's'} {' '.join(i['paths'])}" for n, i in packages.items()
         ]
         (root / "phone/packages").write_text("\n".join(lines) + "\n")
+
+    def provider(self, serial, table, rows=None):
+        """Read a fake phone's content provider table, or fill it with rows (a list of dicts)."""
+        path = self.base / serial / "phone/providers.json"
+        store = json.loads(path.read_text()) if path.exists() else {}
+        if rows is not None:
+            store[table] = {"next": len(rows) + 1, "rows": {str(i + 1): r for i, r in enumerate(rows)}}
+            path.write_text(json.dumps(store))
+        return [dict(r, _id=int(k)) for k, r in store.get(table, {}).get("rows", {}).items()]
 
     def sdcard(self, serial):
         return self.base / serial / "sdcard"
