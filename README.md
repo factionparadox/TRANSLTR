@@ -1,4 +1,4 @@
-# Android Migration — desktop v0.9
+# Android Migration — desktop v0.10
 
 Independent GPL-3.0-or-later local Linux application. Development build; not hardware-certified. No custom Android companion APK is required or shipped. The optional app-metadata utility is a desktop command, not an application installed on a phone.
 
@@ -6,9 +6,25 @@ Independent GPL-3.0-or-later local Linux application. Development build; not har
 
 * Linux, Python 3.11+, Tkinter and Android Platform-Tools (`adb`). Verify using `python3 -m tkinter` and `adb version`. Linux USB access may require the distribution's Android udev rules. Do not run as root.
 * Optional: Android build-tools `aapt2` (or `aapt`) on PATH, or in an existing Android SDK under `ANDROID_SDK_ROOT`, `ANDROID_HOME` or `~/Android/Sdk`. It is used only to read APK labels and icon paths. Optional Pillow (`python3 -c 'import PIL'`) enables raster icon resizing. No Gradle, compilation or SDK platform is needed for migration. If unavailable, the package ID and generic icon are shown.
-* Two data-capable USB cables and enough private local computer storage for a full backup. Backups are not encrypted by the utility; use an encrypted local filesystem. Never choose a cloud-sync directory.
+* Two data-capable USB cables and enough private local computer storage for a full backup. The GUI uses a managed gocryptfs encrypted workspace by default. Never choose a cloud-sync directory.
 
-Extract the archive, open its directory and run `python3 desktop.py`. The main window automatically discovers serials, identifies a unique ready Samsung and Fairphone, and asks you to confirm the source/destination direction. Other devices can be selected manually. No terminal commands or serial typing are needed for normal GUI transfers after launch.
+Extract the archive, open its directory and run `python3 desktop.py`, or use the packaged `android-migration` launcher. Install gocryptfs and FUSE first. The main window automatically discovers serials, identifies a unique ready Samsung and Fairphone, and asks you to confirm the source/destination direction. Other devices can be selected manually. No terminal commands or serial typing are needed for normal GUI transfers after launch.
+
+## Encrypted backups (v0.10)
+
+The main GUI opens in encrypted mode. Choose **Yes** to initialise a private, empty ciphertext directory (mode 0700, owned by your user), or **No** to unlock an existing vault. Enter a strong passphrase; creation requires confirmation. Do not run the GUI as root. Keep the ciphertext directory and its `gocryptfs.conf` together and keep your passphrase safe. A lost passphrase may mean permanent loss of the backup. Back up the whole ciphertext directory when the vault is locked.
+
+The utility delegates encryption to upstream gocryptfs (default forward-mode configuration, encrypted names). The passphrase is sent over an anonymous stdin pipe; it is not stored in command-line arguments, a password file, application logs or environment variables. The application checks the mount identity, restricts managed backup and recovery paths to the mounted workspace, and stores media, APKs, export files, journals, manifests, verification scratch files and temporary metadata APKs there. Reopening the same vault makes saved journals available again, despite a new temporary mountpoint. The application refuses to start encrypted mode when the dependencies or mount are unavailable; there is no silent plaintext fallback. Closing the GUI normally unmounts the vault; a failed unmount is reported and can be retried. Do not force/lazy-unmount the vault during an operation. After a crash or forced exit, it may still be mounted; use `findmnt -t fuse.gocryptfs` and `fusermount3 -u <mountpoint>` (or `fusermount -u`) once no program is using it. No automatic recursive deletion is performed.
+
+This protects stored backups while locked, not against a compromised or privileged host while unlocked. File sizes, counts and some filesystem metadata remain visible; plaintext can exist in RAM, swap, crash dumps, phone exports, and other programs' files or logs. Use encrypted swap/full-disk encryption for stronger host protection. The utility does not encrypt data on either phone or previously created v0.9 backups. `--unencrypted` explicitly opts out (with confirmation) for a user-managed filesystem. The legacy `migrate.py` CLI is not a managed encrypted workflow; use the GUI instead. Do not import old plaintext backups by pointing to them outside the vault; copy them into an unlocked vault manually and handle old copies separately. Export comparison inputs must also be inside the vault in encrypted mode. This is not a cryptographic audit. See HARDWARE-TESTS.md for real vault checks; the development environment lacks FUSE and gocryptfs.
+
+## Linux packages
+
+* Debian/Ubuntu: `sudo apt install ./android-migration_0.10.0-1_all.deb` from the package directory. Tested package construction and extraction on Debian, not a clean dependency installation.
+* Arch: extract the separate Arch build bundle, enter its directory and run `makepkg -si` as a normal user. The recipe declares dependencies and verifies the bundled source checksum. `makepkg` is unavailable in the development environment; this recipe has not been built by Arch's toolchain here.
+* Other Linux: extract source and run `python3 desktop.py` after installing Python 3.11+, Tk, ADB, gocryptfs and FUSE. `sh packaging/install-tree.sh STAGING_ROOT` stages the application, launcher, desktop entry, icon and docs for your own packaging. Do not run it against the live filesystem root.
+
+Launch `android-migration` from the desktop menu or terminal after installation. No Android companion APK, Gradle or SDK platform is needed. AAPT/AAPT2 and Pillow remain optional for app metadata.
 
 ## Phone preparation
 
@@ -58,6 +74,8 @@ After importing, make a fresh independent export of the destination on the phone
 
 ## References
 
+* gocryptfs: https://github.com/rfjakob/gocryptfs/blob/master/Documentation/MANPAGE.md ; https://nuetzlich.net/gocryptfs/forward_mode_crypto/
+* Packaging: https://www.debian.org/doc/debian-policy/ap-pkg-binarypkg.html ; https://man.archlinux.org/man/PKGBUILD.5.en.html
 * Android ADB: https://developer.android.com/tools/adb and https://android.googlesource.com/platform/packages/modules/adb/+/HEAD/docs/user/adb.1.md
 * Android AAPT2: https://developer.android.com/tools/aapt2 ; badging implementation: https://android.googlesource.com/platform/frameworks/base/+/9d3dff4ab84820404b6b130bd5435cf578dc87cf/tools/aapt2/dump/DumpManifest.cpp
 * SMS Import / Export: https://github.com/tmo1/sms-ie

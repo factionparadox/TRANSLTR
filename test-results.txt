@@ -93,9 +93,9 @@ test_roundtrip_and_missing (test_migrate.MigrationTests.test_roundtrip_and_missi
 PASS: two distinct USB Android devices are ready. This is not a transfer test.
 Backing up Music
 Backup complete: 1 files. Absent folders: ['DCIM']
-Restoring into NEW directory /sdcard/Download/Migration-449c5a6f8e93 (no existing media overwritten)
+Restoring into NEW directory /sdcard/Download/Migration-10fa403659a3 (no existing media overwritten)
 ok
-test_same_device (test_migrate.MigrationTests.test_same_device) ... Verified 1 files by SHA-256 read-back. Destination: /sdcard/Download/Migration-449c5a6f8e93
+test_same_device (test_migrate.MigrationTests.test_same_device) ... Verified 1 files by SHA-256 read-back. Destination: /sdcard/Download/Migration-10fa403659a3
 Backing up Music
 ok
 test_serial_dispatch (test_migrate.MigrationTests.test_serial_dispatch) ... ok
@@ -141,30 +141,16 @@ test_messages (test_structured.TestStructured.test_messages) ... ok
 test_same (test_structured.TestStructured.test_same) ... ok
 test_space (test_structured.TestStructured.test_space) ... ok
 test_transfer (test_structured.TestStructured.test_transfer) ... ok
+test_failed_command (test_vault.VaultTests.test_failed_command) ... ok
+test_missing_fuse_fails_closed (test_vault.VaultTests.test_missing_fuse_fails_closed) ... ok
+test_mount_parser (test_vault.VaultTests.test_mount_parser) ... ok
+test_no_recursive_cleanup (test_vault.VaultTests.test_no_recursive_cleanup) ... ok
+test_paths_and_mount_loss (test_vault.VaultTests.test_paths_and_mount_loss) ... ok
+test_secret_pipe (test_vault.VaultTests.test_secret_pipe) ... ok
+test_wrong_mount_not_unmounted (test_vault.VaultTests.test_wrong_mount_not_unmounted) ... ok
 
 ----------------------------------------------------------------------
-Ran 110 tests in 0.640s
+Ran 117 tests in 0.667s
 
 OK
 Backup complete: 1 files. Absent folders: []
-=== gui_chunked_smoke.py ===
-GUI default chunked smoke test passed: backup, multi-chunk transfer, verified destination (simulated phones).
-=== gui_extensions_smoke.py ===
-GUI extension smoke test passed: app list, explicit selection, installation, backup recovery, progress (simulated hardware).
-=== gui_messages_smoke.py ===
-GUI message handoff and local pre/post comparison passed (synthetic archives and simulated phones).
-=== gui_metadata_compare_smoke.py ===
-GUI application metadata display and contact export comparison passed (synthetic PNG and exports).
-=== gui_reconnect_smoke.py ===
-GUI automatic recovery smoke passed: source and destination interruptions, original journals reused, verified media (simulated).
-=== gui_resume_smoke.py ===
-GUI resume smoke test passed: new restore and reuse of verified files (simulated hardware).
-=== gui_smoke.py ===
-GUI smoke test passed: auto-detection, selections, preflight, confirmation and verified copy (simulated hardware).
-=== gui_source_resume_smoke.py ===
-GUI source recovery smoke test passed: source disconnect, journal selection, byte-offset resume and verified destination (simulated phones).
-=== gui_structured_smoke.py ===
-GUI structured smoke test passed: discovery, explicit file selection, verified export, import-pending status (simulated hardware).
-
-Physical prerequisite probe (not a passed test):
-NOT PASSED: ADB is not installed or not on PATH. Install Android platform-tools.

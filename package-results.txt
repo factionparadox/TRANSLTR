@@ -1,0 +1,25 @@
+ new Debian package, version 2.0.
+ size 50172 bytes: control archive=516 bytes.
+     476 bytes,    12 lines      control
+ Package: android-migration
+ Version: 0.10.0-1
+ Section: utils
+ Priority: optional
+ Architecture: all
+ Maintainer: Android Migration local build
+ Depends: python3 (>= 3.11), python3-tk, adb, gocryptfs, fuse3
+ Recommends: android-sdk-platform-tools-common, python3-pil
+ Suggests: aapt
+ Description: Local Android migration with encrypted backup workspace
+  USB transfer, verified backups, APK migration and guided personal-data
+  exports. Uses an encrypted gocryptfs workspace by default.
+usage: desktop.py [-h] [--unencrypted]
+
+Local Android migration; encrypted workspace by default
+
+options:
+  -h, --help     show this help message and exit
+  --unencrypted  Explicitly opt out of managed encryption (e.g. already
+                 encrypted filesystem)
+Debian archive extraction, installed Python entrypoint --help, launcher, desktop file and icon: PASS
+Arch recipe syntax, source archive extraction, source tests and staging: PASS; makepkg unavailable (no Arch package binary built).

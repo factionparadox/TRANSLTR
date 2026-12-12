@@ -51,7 +51,7 @@ def raster_icon(apk,paths):
             except (KeyError,OSError,ValueError,Image.DecompressionBombError):continue
     return None
 
-def metadata(adb,serial,available,tool=None,report=lambda s:None,stop=lambda:False):
+def metadata(adb,serial,available,tool=None,report=lambda s:None,stop=lambda:False,temp_root=None):
     tool=tool or find_tool()
     if not tool:return [AppInfo(p,p,note='Install optional aapt2 for app labels and icons.') for p in available]
     result=[]
@@ -63,7 +63,7 @@ def metadata(adb,serial,available,tool=None,report=lambda s:None,stop=lambda:Fal
             base=apk_paths(adb,serial,p)[0]
             size=adb.shell(serial,'stat','-c','%s',base)
             if not size.isdecimal() or not 0<int(size)<=256*1024**2:raise ValueError('Base APK exceeds metadata scan limit or size unknown')
-            with tempfile.TemporaryDirectory(prefix='migration-app-info-') as tmp:
+            with tempfile.TemporaryDirectory(prefix='migration-app-info-',dir=temp_root) as tmp:
                 apk=Path(tmp)/'base.apk';adb.run('pull',base,str(apk),serial=serial,timeout=120)
                 if apk.stat().st_size!=int(size):raise ValueError('APK copy size mismatch')
                 proc=subprocess.run([tool,'dump','badging',str(apk)],capture_output=True,text=True,errors='replace',timeout=30,check=True)

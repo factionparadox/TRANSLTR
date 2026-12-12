@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Graphical local migration application (Linux, Python/Tk)."""
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import ttk, filedialog, messagebox, simpledialog
 from pathlib import Path
-import queue, threading, base64
+import queue, threading, base64, argparse, os
+from vault import Vault, VaultError
 from engine import USBADB, default_pair, prepare, execute, FOLDERS
 from extensions import packages, transfer_apps, recover
 from structured import ADAPTERS, list_exports, transfer_export
@@ -24,9 +25,10 @@ If no devices appear: check cable, USB port, debugging, Auto Blocker and Linux u
 def gib(n): return f'{n/1024**3:.2f} GiB'
 
 class App:
-    def __init__(self,root,adb=None):
+    def __init__(self,root,adb=None,vault=None):
+        self.vault=vault
         self.root=root; self.adb=adb or USBADB(); self.q=queue.Queue(); self.busy=False; self.scanning=False; self.devices=[]; self.labels={}; self.plan=None; self.stop=threading.Event(); self.initialized=False; self.remembered_pair=(None,None)
-        root.title('Android migration · Desktop prototype v0.9'); root.geometry('1050x790'); root.minsize(790,660)
+        root.title('Android migration · Desktop v0.10'); root.geometry('1050x790'); root.minsize(790,660)
         root.protocol('WM_DELETE_WINDOW',self.close)
         style=ttk.Style(root); style.configure('Title.TLabel',font=('TkDefaultFont',17,'bold')); style.configure('Section.TLabel',font=('TkDefaultFont',11,'bold'))
         shell=ttk.Frame(root,padding=14); shell.pack(fill='both',expand=True)
@@ -51,9 +53,10 @@ class App:
         self.vars={f:tk.BooleanVar(value=f in ('DCIM','Pictures','Movies','Music','Documents','Download')) for f in FOLDERS}; self.checks=[]
         for i,(f,v) in enumerate(self.vars.items()):
             w=ttk.Checkbutton(data,text=f,variable=v,command=self.invalidate); w.grid(row=i//4,column=i%4,sticky='w',padx=5); self.checks.append(w)
-        self.parent=tk.StringVar(value=str(Path.home())); ttk.Label(data,text='Computer backup folder:').grid(row=3,column=0,sticky='w',pady=5)
+        self.parent=tk.StringVar(value=str(vault.data if vault else Path.home())); ttk.Label(data,text='Encrypted vault workspace:' if vault else 'Computer backup folder (plaintext):').grid(row=3,column=0,sticky='w',pady=5)
         self.entry=ttk.Entry(data,textvariable=self.parent); self.entry.grid(row=3,column=1,columnspan=2,sticky='ew',padx=5); data.columnconfigure(2,weight=1)
         self.browse=ttk.Button(data,text='Browse…',command=self.browse_dir); self.browse.grid(row=3,column=3,sticky='e'); self.parent.trace_add('write',lambda *a:self.invalidate())
+        if vault: self.entry.configure(state='readonly');self.browse.configure(state='disabled')
         self.layout=tk.StringVar(value='resume')
         self.layouts=[]
         for i,(label,value) in enumerate((('Standard Android folders (new import subfolders)','media'),('Single Download import folder','staged'))):
@@ -82,7 +85,12 @@ class App:
     def invalidate(self):
         self.plan=None; self.go.configure(state='disabled')
         if not self.busy:self.summary.set('Run readiness & space check before transfer. Existing destination files are kept.')
+    def checked_path(self,path):
+        if not self.vault:return path
+        try:return self.vault.guard(path)
+        except (VaultError,OSError) as e:messagebox.showerror('Encrypted vault',str(e),parent=self.root);return None
     def browse_dir(self):
+        if self.vault:return
         p=filedialog.askdirectory(initialdir=self.parent.get(),parent=self.root)
         if p:self.parent.set(p)
     def scan(self):
@@ -116,13 +124,15 @@ class App:
         self.busy=value
         for w in self.checks+self.layouts+[self.reconnect_check,self.entry,self.browse,self.pre,self.refresh,self.apps,self.recovery,self.structured,self.resume,self.source_resume]:w.configure(state='disabled' if value else 'normal')
         for w in (self.src,self.dst):w.configure(state='disabled' if value else 'readonly')
+        if self.vault:self.entry.configure(state='disabled' if value else 'readonly');self.browse.configure(state='disabled')
         self.go.configure(state='disabled'); self.cancel.configure(state='disabled')
         if value:self.progress.configure(value=0);self.transfer_status.set('')
     def preflight(self):
         if self.busy or self.scanning:return
         a,b=self.labels.get(self.source.get()),self.labels.get(self.target.get())
         if not a or not b or a==b:messagebox.showerror('Select phones','Choose two different ready devices.',parent=self.root);return
-        folders=[f for f,v in self.vars.items() if v.get()]; parent=self.parent.get()
+        folders=[f for f,v in self.vars.items() if v.get()]; parent=self.checked_path(self.parent.get())
+        if not parent:return
         self.initialized=True; self.invalidate(); self.set_busy(True); self.summary.set('Checking Android readiness and estimating required space…')
         def job():
             try:self.q.put(('plan',prepare(self.adb,a,b,folders,parent)))
@@ -133,6 +143,7 @@ class App:
     def start(self):
         p=self.plan
         if not p or self.busy or self.scanning:return
+        if not self.checked_path(p.parent):return
         layout=self.layout.get(); location='new subfolders inside standard Android folders' if layout in ('media','resume') else 'one new Download folder'
         if not messagebox.askyesno('Confirm direction',f'FROM {p.source.label} [{p.source.serial}]\nTO {p.target.label} [{p.target.serial}]\n\nCopy {gib(p.size)} (estimate) into {location}. Source files will not be deleted. Keep both phones attached. Proceed?',parent=self.root):return
         self.set_busy(True); self.stop.clear(); self.cancel.configure(state='normal'); self.summary.set('Backing up source; destination progress resets for the resumable phase.' if layout=='resume' else 'Transferring — completed bytes across backup, copy and read-back; updates at folder boundaries.')
@@ -153,11 +164,13 @@ class App:
         if self.busy or self.scanning:return
         a,b=self.labels.get(self.source.get()),self.labels.get(self.target.get())
         if not a or not b or a==b:messagebox.showerror('Select phones','Choose two different ready devices.',parent=self.root);return
+        temp_root=self.checked_path(self.parent.get())
+        if not temp_root:return
         tool=find_tool(); self.invalidate(); self.set_busy(True);self.stop.clear();self.cancel.configure(state='normal')
         self.summary.set('Reading installed app names and icons…' if tool else 'Reading package list (optional aapt2 not found)…')
         def job():
             try:
-                self.adb.require_pair(a,b); available=sorted(packages(self.adb,a,True)-packages(self.adb,b)); self.q.put(('appchoices',(a,b,metadata(self.adb,a,available,tool=tool,report=lambda x:self.q.put(('log',x)),stop=self.stop.is_set))))
+                self.adb.require_pair(a,b); available=sorted(packages(self.adb,a,True)-packages(self.adb,b)); self.q.put(('appchoices',(a,b,metadata(self.adb,a,available,tool=tool,report=lambda x:self.q.put(('log',x)),stop=self.stop.is_set, temp_root=temp_root if self.vault else None))))
             except Exception as e:self.q.put(('error',str(e)))
         threading.Thread(target=job,daemon=True).start()
     def choose_apps(self,a,b,available):
@@ -180,7 +193,9 @@ class App:
             chosen=list(tree.selection())
             if not chosen:return
             if not messagebox.askyesno('Confirm installations',f'Install {len(chosen)} selected packages on {b} from {a}? Existing packages are checked and skipped. No app data is copied.',parent=w):return
-            w.destroy();self.set_busy(True);self.stop.clear();self.cancel.configure(state='normal');parent=self.parent.get()
+            parent=self.checked_path(self.parent.get())
+            if not parent:return
+            w.destroy();self.set_busy(True);self.stop.clear();self.cancel.configure(state='normal')
             def job():
                 try:self.q.put(('appdone',transfer_apps(self.adb,a,b,chosen,parent,lambda x:self.q.put(('log',x)),lambda n,t:self.q.put(('progress',(n,t))),self.stop.is_set)))
                 except Exception as e:self.q.put(('error',str(e)))
@@ -193,6 +208,8 @@ class App:
         b=self.labels.get(self.target.get())
         if not b:messagebox.showerror('Select destination','Select a ready destination phone.',parent=self.root);return
         path=filedialog.askdirectory(parent=self.root,title='Choose complete Android-migration backup',initialdir=self.parent.get())
+        if not path:return
+        path=self.checked_path(path)
         if not path:return
         layout=self.layout.get(); location='new subfolders inside standard Android folders' if layout in ('media','resume') else 'one new Download folder'
         if not messagebox.askyesno('Confirm recovery',f'Restore verified backup to {b}? Restore into {location}. Prior partial copies remain untouched.',parent=self.root):return
@@ -229,9 +246,13 @@ class App:
     def compare_personal_dialog(self,w,key):
         if key not in ('contacts','calendar','calls'):
             messagebox.showinfo('Select data type','Select contacts, calendar or call history in the dropdown first.',parent=w);return
-        before=filedialog.askopenfilename(parent=w,title='Choose original source export')
+        before=filedialog.askopenfilename(parent=w,initialdir=self.parent.get(),title='Choose original source export')
         if not before:return
-        after=filedialog.askopenfilename(parent=w,title='Choose fresh export after importing on destination')
+        before=self.checked_path(before)
+        if not before:return
+        after=filedialog.askopenfilename(parent=w,initialdir=self.parent.get(),title='Choose fresh export after importing on destination')
+        if not after:return
+        after=self.checked_path(after)
         if not after:return
         w.destroy();self.set_busy(True);self.summary.set('Comparing local export records…')
         def job():
@@ -239,9 +260,13 @@ class App:
             except Exception as e:self.q.put(('error',str(e)))
         threading.Thread(target=job,daemon=True).start()
     def compare_message_dialog(self,w):
-        before=filedialog.askopenfilename(parent=w,title='Choose source message archive',filetypes=[('ZIP archives','*.zip')])
+        before=filedialog.askopenfilename(parent=w,initialdir=self.parent.get(),title='Choose source message archive',filetypes=[('ZIP archives','*.zip')])
         if not before:return
-        after=filedialog.askopenfilename(parent=w,title='Choose freshly exported destination message archive',filetypes=[('ZIP archives','*.zip')])
+        before=self.checked_path(before)
+        if not before:return
+        after=filedialog.askopenfilename(parent=w,initialdir=self.parent.get(),title='Choose freshly exported destination message archive',filetypes=[('ZIP archives','*.zip')])
+        if not after:return
+        after=self.checked_path(after)
         if not after:return
         if Path(before).resolve()==Path(after).resolve():
             messagebox.showerror('Choose distinct backups','Select a fresh export from the destination, not the original backup.',parent=w);return
@@ -261,7 +286,9 @@ class App:
             if not lb.curselection():return
             name=names[lb.curselection()[0]]
             if not messagebox.askyesno('Confirm export copy',f'Copy {name} FROM {a} TO {b}? A private local backup is retained; import is a separate action. No existing files are replaced.',parent=w):return
-            w.destroy();self.set_busy(True);self.stop.clear();self.cancel.configure(state='normal');parent=self.parent.get()
+            parent=self.checked_path(self.parent.get())
+            if not parent:return
+            w.destroy();self.set_busy(True);self.stop.clear();self.cancel.configure(state='normal')
             def job():
                 try:self.q.put(('exportdone',transfer_export(self.adb,a,b,key,name,parent,lambda x:self.q.put(('log',x)),lambda n,t:self.q.put(('progress',(n,t))),self.stop.is_set)))
                 except Exception as e:self.q.put(('error',str(e)))
@@ -272,6 +299,8 @@ class App:
         a=self.labels.get(self.source.get())
         if not a:messagebox.showerror('Select source','Select the original source phone.',parent=self.root);return
         path=filedialog.askdirectory(parent=self.root,title='Choose interrupted source backup directory',initialdir=self.parent.get())
+        if not path:return
+        path=self.checked_path(path)
         if not path:return
         if not messagebox.askyesno('Resume backup',f'Read-only backup from {a} into {path}? No destination writes will occur.',parent=self.root):return
         expected=identity(next(d for d in self.devices if d.serial==a)); options=self.recovery_options();self.invalidate();self.set_busy(True);self.stop.clear();self.cancel.configure(state='normal')
@@ -285,11 +314,15 @@ class App:
         if not b:messagebox.showerror('Select destination','Select a ready destination phone.',parent=self.root);return
         path=filedialog.askdirectory(parent=self.root,title='Choose verified local Android-migration backup',initialdir=self.parent.get())
         if not path:return
+        path=self.checked_path(path)
+        if not path:return
         mode=messagebox.askyesnocancel('Resumable restore','Start a new resumable restore?\nYes: new import folders and journal.\nNo: resume an existing journal.\nCancel: do nothing.',parent=self.root)
         if mode is None:return
         journal=None
         if not mode:
             journal=filedialog.askopenfilename(parent=self.root,initialdir=path,title='Select resume journal',filetypes=[('Resume journals','resume-*.json')])
+            if not journal:return
+            journal=self.checked_path(journal)
             if not journal:return
         if not messagebox.askyesno('Confirm resumable restore',f'Restore to {b} using standard media folders? Existing files in the session are hashed before reuse; conflicts stop the transfer. Interrupted files resume from a verified byte offset; conflicting partials are retained.',parent=self.root):return
         expected=identity(next(d for d in self.devices if d.serial==b));options=self.recovery_options();self.invalidate();self.set_busy(True);self.stop.clear();self.cancel.configure(state='normal')
@@ -301,7 +334,11 @@ class App:
         self.stop.set(); self.cancel.configure(state='disabled'); self.logline('Stop requested. Current ADB operation must finish first.')
     def close(self):
         if self.busy:messagebox.showinfo('Operation in progress','Stop after the current operation and wait for it to finish before closing.',parent=self.root)
-        else:self.root.destroy()
+        else:
+            if self.vault:
+                try:self.vault.close()
+                except (VaultError,OSError) as e:messagebox.showerror('Vault could not lock',str(e),parent=self.root);return
+            self.root.destroy()
     def poll(self):
         try:
             while True:
@@ -341,5 +378,32 @@ class App:
         except queue.Empty:pass
         self.root.after(100,self.poll)
 
+def main():
+    parser=argparse.ArgumentParser(description="Local Android migration; encrypted workspace by default")
+    parser.add_argument('--unencrypted',action='store_true',help='Explicitly opt out of managed encryption (e.g. already encrypted filesystem)')
+    args=parser.parse_args();os.umask(0o077)
+    root=tk.Tk();root.withdraw();vault=None
+    if not args.unencrypted:
+        create=messagebox.askyesnocancel('Encrypted backups','Create a new encrypted vault?\nYes: create in an empty private folder.\nNo: unlock an existing vault.\nCancel: exit.',parent=root)
+        if create is None:root.destroy();return 0
+        folder=filedialog.askdirectory(parent=root,title='Select private ciphertext directory (not cloud sync)')
+        if not folder:root.destroy();return 0
+        password=simpledialog.askstring('Vault passphrase','Enter vault passphrase (never stored by this application):',show='*',parent=root)
+        if password is None:root.destroy();return 0
+        if create and password!=simpledialog.askstring('Confirm passphrase','Repeat your new passphrase:',show='*',parent=root):
+            messagebox.showerror('Vault','Passphrases do not match.',parent=root);root.destroy();return 1
+        vault=Vault(folder)
+        try:vault.open(password,create)
+        except (VaultError,OSError) as e:
+            messagebox.showerror('Vault not available',str(e),parent=root);root.destroy();return 1
+        finally:del password
+    else:
+        if not messagebox.askyesno('Unmanaged backup storage','This mode does not encrypt backups. Use only if you accept this or have an independently encrypted filesystem. Continue?',parent=root):root.destroy();return 0
+    try:
+        App(root,vault=vault);root.deiconify();root.mainloop()
+    finally:
+        if vault and vault.mount is not None:vault.close()
+    return 0
+
 if __name__=='__main__':
-    root=tk.Tk(); App(root); root.mainloop()
+    raise SystemExit(main())

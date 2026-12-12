@@ -23,3 +23,9 @@ Use disposable test devices or backed-up data and a private Linux computer. Keep
 | Actual S24 → Fairphone | Only after prior tests pass, migrate representative data then verify all important apps/data independently; keep source intact |
 
 The development environment has neither ADB nor access to either phone. Running the prerequisite probe returned a missing-ADB error. Automated desktop tests use simulated devices. No custom APK is needed. Provider roundtrip testing is manual, not Android instrumentation.
+
+## Encrypted vault — real Linux validation required
+
+Run as a normal user on Linux with gocryptfs and FUSE installed. Create a new private vault in a test directory. Use synthetic, non-sensitive data first. Check that the GUI only allows backup and recovery paths in the mounted workspace. Perform a small media backup with an interrupted USB connection; exit normally and verify that the decrypted mount disappears and only ciphertext remains. Reopen with the correct passphrase and resume the same journal. Test a wrong passphrase: no mount or plaintext backup should be created. Test unavailable FUSE: encrypted mode must refuse to start. Test closing while a file is held open: the app must report unmount failure, preserve data, and permit retry. Verify that reopening shows the expected files and SHA-256 hashes. Do not use lazy or forced unmount during a transfer. Keep both phones and their original files intact.
+
+These physical encryption/mount and phone checks were not executed in the development environment.

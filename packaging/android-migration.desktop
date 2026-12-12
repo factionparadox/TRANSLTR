@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Android Migration
+Comment=Local USB migration with encrypted backups
+Exec=android-migration
+Icon=android-migration
+Terminal=false
+Categories=Utility;FileTools;
+StartupNotify=true
