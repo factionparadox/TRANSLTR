@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Contacts, call history, calendars and text messages, copied phone to phone.
 
-Android keeps these in content providers. Its debugging shell may read and
-write them with the `content` command, so nothing has to be installed on
-either phone. Phone makers can restrict this, so every category reports
-whether it worked, and anything blocked is left to the guided export.
+They are read from the old phone's content providers with Android's `content`
+command over USB. Android 16 doesn't let that command add records, so on the
+new phone TRANSLTR's helper app (see texts.py) adds them, with the permissions
+TRANSLTR grants it while it is installed.
 
 Nothing is ever deleted or changed on either phone; records are only added
 to the new phone. Each added record carries a marker of where it came from
@@ -18,11 +18,11 @@ import shlex
 from engine import MigrationError
 
 ROW = re.compile(r"^Row: (\d+) _id=(\d+), ", re.M)
-BATCH = 80  # records written per phone command
 
 CONTACT_COLUMNS = ["raw_contact_id", "mimetype", "is_primary", "is_super_primary"] + [
     f"data{i}" for i in range(1, 15)
 ]
+CONTACT_INTEGERS = {"is_primary", "is_super_primary"}
 # Group memberships point at groups that don't exist on the new phone; photos are blobs.
 SKIP_MIMETYPES = {
     "vnd.android.cursor.item/group_membership",
@@ -100,22 +100,21 @@ def query(adb, serial, uri, columns, where=None, required=1):
     return rows
 
 
-def bind(col, value, integer=False):
-    kind = "i" if integer else "s"
-    if integer:
-        value = str(int(float(value)))
-    return shlex.quote(f"{col}:{kind}:{value}")
+def typed(row, integers):
+    out = {}
+    for k, v in row.items():
+        if v is None:
+            continue
+        if k in integers and re.fullmatch(r"-?\d+", v):
+            v = int(v)
+        out[k] = v
+    return out
 
 
-def insert(uri, values, integers=()):
-    binds = " ".join(f"--bind {bind(k, v, k in integers)}" for k, v in values.items() if v is not None)
-    return f"content insert --uri {shlex.quote(uri)} {binds}"
+def deliver(adb, target, records, name, report):
+    from texts import deliver as run  # texts uses query() from here
 
-
-def run_script(adb, serial, lines):
-    """Run insert commands; each record prints OK or FAIL so the result is checked."""
-    out = adb.script(serial, "\n".join(lines) + "\n", timeout=1800)
-    return out.split().count("OK"), out.split().count("FAIL")
+    return run(adb, target, records, name, report)
 
 
 # ---------------------------------------------------------------- contacts
@@ -136,39 +135,26 @@ def copy_contacts(adb, source, target, report=lambda s: None):
     }
     todo = {rid: rows for rid, rows in raw.items() if f"transltr:{source}:{rid}" not in present}
     report(f"Contacts: {len(raw)} on the old phone, {len(raw) - len(todo)} already copied.")
-    done = failed = 0
-    items = list(todo.items())
-    for i in range(0, len(items), BATCH):
-        lines = []
-        for rid, rows in items[i : i + BATCH]:
-            marker = f"transltr:{source}:{rid}"
-            # Written as a sync adapter so the marker column is kept.
-            lines.append(
-                f"{insert('content://com.android.contacts/raw_contacts?caller_is_syncadapter=true', {'sync1': marker})}"
-                " >/dev/null 2>&1"
-            )
-            lines.append(
-                "id=$(content query --uri content://com.android.contacts/raw_contacts --projection _id "
-                f"--where \"sync1='{marker}'\" | sed -n 's/^Row: [0-9]* _id=\\([0-9]*\\).*/\\1/p' | head -n 1)"
-            )
-            parts = []
-            for row in rows:
-                values = {k: v for k, v in row.items() if k != "raw_contact_id"}
-                parts.append(
-                    insert(
-                        "content://com.android.contacts/data", values, {"is_primary", "is_super_primary"}
-                    ).replace("content insert", 'content insert --bind raw_contact_id:i:"$id"', 1)
-                    + " >/dev/null 2>&1 || ok=0"
-                )
-            lines.append(
-                'if [ -n "$id" ]; then ok=1; '
-                + "; ".join(parts or [":"])
-                + "; [ $ok = 1 ] && echo OK || echo FAIL; else echo FAIL; fi"
-            )
-        ok, bad = run_script(adb, target, lines)
-        done += ok
-        failed += bad
-    return {"found": len(raw), "copied": done, "already": len(raw) - len(todo), "failed": failed}
+    records = [
+        {
+            "kind": "contact",
+            "marker": f"transltr:{source}:{rid}",
+            "rows": [
+                typed({k: v for k, v in r.items() if k != "raw_contact_id"}, CONTACT_INTEGERS) for r in rows
+            ],
+        }
+        for rid, rows in todo.items()
+    ]
+    out = deliver(adb, target, records, "Contacts", report) if records else {"copied": 0, "failed": 0}
+    result = {
+        "found": len(raw),
+        "copied": out["copied"],
+        "already": len(raw) - len(todo),
+        "failed": out["failed"],
+    }
+    if out.get("problem"):
+        result["problem"] = out["problem"]
+    return result
 
 
 # ---------------------------------------------------------------- call history
@@ -185,51 +171,27 @@ def copy_calls(adb, source, target, report=lambda s: None):
     }
     todo = [c for c in calls if key(c) not in existing]
     report(f"Call history: {len(calls)} calls on the old phone, {len(calls) - len(todo)} already there.")
-    done = failed = 0
-    for i in range(0, len(todo), BATCH):
-        lines = [
-            f"{insert('content://call_log/calls', dict(c, new='0'), CALL_INTEGERS | {'new'})} >/dev/null 2>&1 && echo OK || echo FAIL"
-            for c in todo[i : i + BATCH]
-        ]
-        ok, bad = run_script(adb, target, lines)
-        done += ok
-        failed += bad
-    added = len(query(adb, target, "content://call_log/calls", ["date"])) - len(existing)
-    if todo and added <= 0:
-        raise MigrationError("The new phone did not accept call history from the computer.")
-    return {"found": len(calls), "copied": done, "already": len(calls) - len(todo), "failed": failed}
+    records = [dict(typed(c, CALL_INTEGERS), kind="call", new=0) for c in todo]
+    out = deliver(adb, target, records, "Call history", report) if records else {"copied": 0, "failed": 0}
+    result = {
+        "found": len(calls),
+        "copied": out["copied"],
+        "already": len(calls) - len(todo),
+        "failed": out["failed"],
+    }
+    if out.get("problem"):
+        result["problem"] = out["problem"]
+    return result
 
 
 # ---------------------------------------------------------------- calendars
 
 
 def local_calendar(adb, target):
-    """The new phone's TRANSLTR calendar, created as a local calendar if needed."""
-    uri = (
-        "content://com.android.calendar/calendars?caller_is_syncadapter=true"
-        f"&account_name={LOCAL_CALENDAR}&account_type=LOCAL"
-    )
+    """The id of the new phone's TRANSLTR calendar, or None before the helper has made it."""
     where = f"account_name='{LOCAL_CALENDAR}' AND account_type='LOCAL'"
     found = query(adb, target, "content://com.android.calendar/calendars", ["name"], where)
-    if not found:
-        values = {
-            "account_name": LOCAL_CALENDAR,
-            "account_type": "LOCAL",
-            "name": "From the old phone",
-            "calendar_displayName": "From the old phone",
-            "calendar_color": "-12627531",
-            "calendar_access_level": "700",
-            "ownerAccount": LOCAL_CALENDAR,
-            "visible": "1",
-            "sync_events": "1",
-        }
-        adb.raw(
-            target, insert(uri, values, {"calendar_color", "calendar_access_level", "visible", "sync_events"})
-        )
-        found = query(adb, target, "content://com.android.calendar/calendars", ["name"], where)
-        if not found:
-            raise MigrationError("The new phone did not accept a calendar from the computer.")
-    return min(found)
+    return min(found) if found else None
 
 
 def copy_calendars(adb, source, target, report=lambda s: None):
@@ -244,67 +206,54 @@ def copy_calendars(adb, source, target, report=lambda s: None):
         adb, source, "content://com.android.calendar/reminders", ["event_id", "minutes", "method"]
     )
     calendar = local_calendar(adb, target)
-    present = {
-        e.get("uid2445")
-        for e in query(
-            adb, target, "content://com.android.calendar/events", ["uid2445"], f"calendar_id={calendar}"
-        ).values()
-    }
+    present = set()
+    if calendar is not None:
+        present = {
+            e.get("uid2445")
+            for e in query(
+                adb, target, "content://com.android.calendar/events", ["uid2445"], f"calendar_id={calendar}"
+            ).values()
+        }
     todo = {i: e for i, e in events.items() if f"transltr:{source}:{i}" not in present}
     report(f"Calendars: {len(events)} events on the old phone, {len(events) - len(todo)} already copied.")
     by_event = {}
     for r in reminders.values():
         by_event.setdefault(int(r["event_id"]), []).append(r)
-    done = failed = 0
-    items = list(todo.items())
-    for i in range(0, len(items), BATCH):
-        lines = []
-        for eid, e in items[i : i + BATCH]:
-            marker = f"transltr:{source}:{eid}"
-            values = {k: v for k, v in e.items() if k != "deleted"}
-            if values.get("rrule") or values.get("rdate"):
-                # Android wants a duration, not an end time, for repeating events.
-                if not values.get("duration"):
-                    start, end = int(values["dtstart"]), int(values.get("dtend") or 0)
-                    values["duration"] = (
-                        f"P{max(1, (end - start) // 1000)}S"
-                        if end > start
-                        else ("P1D" if values.get("allDay") == "1" else "PT1H")
-                    )
-                values.pop("dtend", None)
-            else:
-                values.pop("duration", None)
-                if not values.get("dtend"):
-                    values["dtend"] = str(
-                        int(values["dtstart"]) + (86400000 if values.get("allDay") == "1" else 3600000)
-                    )
-            values.update(
-                calendar_id=str(calendar), uid2445=marker, eventTimezone=values.get("eventTimezone") or "UTC"
-            )
-            line = f"{insert('content://com.android.calendar/events', values, EVENT_INTEGERS | {'calendar_id'})} >/dev/null 2>&1"
-            rem = []
-            for r in by_event.get(eid, []):
-                rem.append(
-                    insert(
-                        "content://com.android.calendar/reminders",
-                        {"minutes": r["minutes"], "method": r["method"]},
-                        {"minutes", "method"},
-                    ).replace("content insert", 'content insert --bind event_id:i:"$id"', 1)
-                    + " >/dev/null 2>&1"
+    records = []
+    for eid, e in todo.items():
+        values = {k: v for k, v in e.items() if k != "deleted"}
+        if values.get("rrule") or values.get("rdate"):
+            # Android wants a duration, not an end time, for repeating events.
+            if not values.get("duration"):
+                start, end = int(values["dtstart"]), int(values.get("dtend") or 0)
+                values["duration"] = (
+                    f"P{max(1, (end - start) // 1000)}S"
+                    if end > start
+                    else ("P1D" if values.get("allDay") == "1" else "PT1H")
                 )
-            find = (
-                "id=$(content query --uri content://com.android.calendar/events --projection _id "
-                f"--where \"uid2445='{marker}'\" | sed -n 's/^Row: [0-9]* _id=\\([0-9]*\\).*/\\1/p' | head -n 1)"
-            )
-            lines.append(
-                f"if {line}; then {find}; "
-                + "; ".join(rem or [":"])
-                + '; [ -n "$id" ] && echo OK || echo FAIL; else echo FAIL; fi'
-            )
-        ok, bad = run_script(adb, target, lines)
-        done += ok
-        failed += bad
-    return {"found": len(events), "copied": done, "already": len(events) - len(todo), "failed": failed}
+            values.pop("dtend", None)
+        else:
+            values.pop("duration", None)
+            if not values.get("dtend"):
+                values["dtend"] = str(
+                    int(values["dtstart"]) + (86400000 if values.get("allDay") == "1" else 3600000)
+                )
+        values.update(uid2445=f"transltr:{source}:{eid}", eventTimezone=values.get("eventTimezone") or "UTC")
+        reminders = [
+            typed({"minutes": r["minutes"], "method": r["method"]}, {"minutes", "method"})
+            for r in by_event.get(eid, [])
+        ]
+        records.append({"kind": "event", "event": typed(values, EVENT_INTEGERS), "reminders": reminders})
+    out = deliver(adb, target, records, "Calendars", report) if records else {"copied": 0, "failed": 0}
+    result = {
+        "found": len(events),
+        "copied": out["copied"],
+        "already": len(events) - len(todo),
+        "failed": out["failed"],
+    }
+    if out.get("problem"):
+        result["problem"] = out["problem"]
+    return result
 
 
 # ---------------------------------------------------------------- text messages

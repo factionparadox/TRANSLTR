@@ -197,7 +197,8 @@ def exercise_target(adb, target):
 
 def exercise_messages(adb, target):
     print(
-        "Text messages need TRANSLTR's helper app to be the new phone's SMS app for a moment. This installs it, "
+        "TRANSLTR's helper app adds contacts, calls, calendars and texts on the new phone; for texts it must be "
+        "the SMS app for a moment. This installs it, "
         "makes it the SMS app, adds one test message and deletes it straight away, then puts your SMS app back "
         "and uninstalls the helper."
     )

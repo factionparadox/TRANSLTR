@@ -203,6 +203,9 @@ def main(args):
             row[col] = None if kind == "n" else (int(value) if kind in "il" else value)
         if table in ("sms", "mms", "mms/addr", "mms/part"):
             return  # silently ignored: Android only lets the default SMS app add messages
+        if table.startswith(("com.android.contacts/", "call_log/", "com.android.calendar/")):
+            # What the Fairphone 6 on Android 16 does: USB debugging may read these, not add to them.
+            fail(" java.lang.SecurityException: Permission Denial: writing from the shell")
         if owner:
             row[owner[0]] = int(owner[1])
         if table == "com.android.contacts/raw_contacts" and "caller_is_syncadapter=true" not in params:

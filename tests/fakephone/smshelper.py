@@ -66,6 +66,87 @@ def add(store, table, row):
     return rid
 
 
+CALL = [
+    "number",
+    "date",
+    "duration",
+    "type",
+    "new",
+    "presentation",
+    "features",
+    "countryiso",
+    "geocoded_location",
+    "numbertype",
+    "numberlabel",
+    "name",
+]
+DATA = ["mimetype", "is_primary", "is_super_primary"] + [f"data{i}" for i in range(1, 15)]
+EVENT = [
+    "title",
+    "description",
+    "eventLocation",
+    "dtstart",
+    "dtend",
+    "duration",
+    "allDay",
+    "rrule",
+    "rdate",
+    "exrule",
+    "exdate",
+    "eventTimezone",
+    "eventEndTimezone",
+    "availability",
+    "accessLevel",
+    "eventStatus",
+    "hasAlarm",
+    "uid2445",
+]
+
+
+def granted():
+    if not os.path.exists(f"/phone/granted-{PACKAGE}"):
+        raise PermissionError("java.lang.SecurityException: Permission Denial (not granted)")
+
+
+def calendar(store):
+    for cid, row in store.get("com.android.calendar/calendars", {}).get("rows", {}).items():
+        if row.get("account_name") == "TRANSLTR" and row.get("account_type") == "LOCAL":
+            return int(cid)
+    return add(
+        store,
+        "com.android.calendar/calendars",
+        {
+            "account_name": "TRANSLTR",
+            "account_type": "LOCAL",
+            "name": "From the old phone",
+            "calendar_displayName": "From the old phone",
+        },
+    )
+
+
+def other(store, o):
+    """Contacts, calls and events, as Import.java adds them."""
+    granted()
+    kind = o["kind"]
+    if kind == "contact":
+        rid = add(store, "com.android.contacts/raw_contacts", {"sync1": o["marker"]})
+        for r in o["rows"]:
+            add(store, "com.android.contacts/data", dict(pick(r, DATA), raw_contact_id=rid))
+    elif kind == "call":
+        add(store, "call_log/calls", pick(o, CALL))
+    elif kind == "event":
+        e = dict(pick(o["event"], EVENT), calendar_id=calendar(store))
+        if e.get("dtstart") is None or not (e.get("dtend") or e.get("duration")):
+            raise ValueError("event refused")
+        if e.get("rrule") and not e.get("duration"):
+            raise ValueError("repeating events need a duration")
+        eid = add(store, "com.android.calendar/events", e)
+        for r in o.get("reminders", []):
+            add(store, "com.android.calendar/reminders", dict(pick(r, ["minutes", "method"]), event_id=eid))
+    else:
+        raise ValueError(f"unknown record {kind}")
+
+
 def main(file, probe):
     os.makedirs(DIR, exist_ok=True)
     holder = open("/phone/sms_role").read().strip() if os.path.exists("/phone/sms_role") else ""
@@ -85,9 +166,13 @@ def main(file, probe):
         if not line.strip():
             continue
         try:
+            o = json.loads(line)
+            if o.get("kind") in ("contact", "call", "event"):
+                other(store, o)
+                copied += 1
+                continue
             if not allowed:
                 raise ValueError(IGNORED)
-            o = json.loads(line)
             if o.get("kind") == "mms":
                 people = o.get("recipients") or [
                     a["address"]

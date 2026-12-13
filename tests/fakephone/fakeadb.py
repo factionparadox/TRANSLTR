@@ -181,6 +181,9 @@ def install(serial, args):
             shutil.copyfile(apk, folder / apk.name)
             paths.append("/" + str((folder / apk.name).relative_to(root)))
         packages[package] = {"paths": paths, "third_party": True}
+    granted = root / "phone" / f"granted-{package}"
+    if "-g" in args:
+        granted.write_text("all runtime permissions\n")
     write_packages(root, packages)
     print("Success")
 

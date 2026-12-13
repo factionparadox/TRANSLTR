@@ -358,7 +358,7 @@ class App:
         window.set_icon_name("transltr")
         window.connect("close-request", self.on_close)
         header = Gtk.HeaderBar()
-        header.set_title_widget(label("TRANSLTR · v0.17.2", "heading", wrap=False))
+        header.set_title_widget(label("TRANSLTR · v0.18.0", "heading", wrap=False))
         window.set_titlebar(header)
         self.help_button = button("How to connect", lambda: inform(self.window, "Phone preparation", HELP))
         header.pack_end(self.help_button)
@@ -2034,7 +2034,7 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     path = setup_logging()
-    say(f"TRANSLTR 0.17.2 starting. Log: {path}")
+    say(f"TRANSLTR 0.18.0 starting. Log: {path}")
     GLib.set_prgname("transltr")
     application = Gtk.Application(application_id=APP_ID, flags=Gio.ApplicationFlags.NON_UNIQUE)
     state = {}

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.18.0
+
+- Contacts, call history and calendars now really copy to a Fairphone 6 on Android 16. That phone lets USB debugging read them but not add them, so every contact failed and call history looked stuck (it tried each of 2,000 calls one by one, slowly, and each was refused). TRANSLTR's helper app now adds them, with the contacts, call log and calendar permissions granted while it's installed, hundreds at a time, with progress shown.
+- When something can't be added, the summary shows Android's own reason instead of only a count.
+- The SMS app switch now only happens for texts.
+
+
 ## 0.17.2
 
 Fixes for a phone dropping off USB part-way through (seen on a real S24, 12 Dec):

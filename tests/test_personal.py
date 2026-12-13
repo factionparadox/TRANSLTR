@@ -168,6 +168,7 @@ class Personal(unittest.TestCase):
         self.assertNotIn(texts.PACKAGE, (root / "packages").read_text())
         self.assertFalse(texts.pending_file("F").exists())
         self.assertFalse((self.phones.sdcard("F") / "Android/data" / texts.PACKAGE).exists())
+        self.assertFalse((root / f"granted-{texts.PACKAGE}").exists())
 
     def test_everything_copied_exactly(self):
         results = self.copy()
@@ -200,6 +201,11 @@ class Personal(unittest.TestCase):
             self.assertEqual(self.phones.provider("S", table), rows, table)
         log = [e[-1] if isinstance(e[-1], str) else str(e) for e in self.phones.log("S")]
         self.assertFalse([e for e in log if "content insert" in e or "install" in e or " role " in e])
+
+    def test_usb_shell_never_writes_to_the_new_phone(self):
+        # The Fairphone 6 refuses `content insert` from USB debugging, so it's never used.
+        self.copy()
+        self.assertFalse([e for e in self.phones.log("F") if "content insert" in str(e)])
 
     def test_running_again_adds_nothing(self):
         self.copy()
@@ -246,7 +252,8 @@ class Personal(unittest.TestCase):
         self.assertIn("only accepts them from the default SMS app", line)
         self.assertIn("Android says the default SMS app is", line)
         self.assertEqual(self.phones.provider("F", "sms"), [])
-        self.assertFalse([e for e in self.phones.log("F") if "-e file" in str(e)])
+        # Contacts, calls and calendars each hand the helper one file; texts never got that far.
+        self.assertEqual(len([e for e in self.phones.log("F") if "-e file" in str(e)]), 3)
         self.assertHelperGone()
 
     def test_messages_go_in_several_batches(self):

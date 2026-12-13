@@ -4,6 +4,8 @@ package io.github.factionparadox.transltr.sms;
 import android.app.Activity;
 import android.app.AppOpsManager;
 import android.app.Instrumentation;
+import android.content.ContentProviderOperation;
+import android.content.ContentProviderResult;
 import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.ContentValues;
@@ -19,6 +21,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Set;
@@ -27,6 +30,9 @@ import org.json.JSONObject;
 
 /**
  * Run by TRANSLTR over USB with `am instrument -w [-e file NAME | -e probe 1] PACKAGE/.Import`.
+ *
+ * Adds text and picture messages (as the default SMS app), contacts, call
+ * history and calendar events, one JSON record per line of the file.
  *
  * Without arguments it only reports its folder and what Android says about it.
  * With a file, it adds each line of that file (one JSON message per line) to this
@@ -42,6 +48,16 @@ public class Import extends Instrumentation {
         "ct_l", "text_only"};
     static final String[] ADDR = {"address", "type", "charset"};
     static final String[] PART = {"seq", "ct", "name", "chset", "cid", "cl", "fn", "cd", "ctt_s", "ctt_t", "text"};
+    static final String[] DATA = {"mimetype", "is_primary", "is_super_primary", "data1", "data2", "data3",
+        "data4", "data5", "data6", "data7", "data8", "data9", "data10", "data11", "data12", "data13", "data14"};
+    static final String[] CALL = {"number", "date", "duration", "type", "new", "presentation", "features",
+        "countryiso", "geocoded_location", "numbertype", "numberlabel", "name"};
+    static final String[] EVENT = {"title", "description", "eventLocation", "dtstart", "dtend", "duration",
+        "allDay", "rrule", "rdate", "exrule", "exdate", "eventTimezone", "eventEndTimezone", "availability",
+        "accessLevel", "eventStatus", "hasAlarm", "uid2445"};
+    static final String CALENDAR = "TRANSLTR"; // personal.LOCAL_CALENDAR
+
+    private long calendar = -1;
 
     private String file;
     private boolean probe;
@@ -100,7 +116,11 @@ public class Import extends Instrumentation {
                         if (line.isEmpty()) continue;
                         try {
                             JSONObject o = new JSONObject(line);
-                            if ("mms".equals(o.optString("kind"))) addMms(ctx, cr, o);
+                            String kind = o.optString("kind");
+                            if ("mms".equals(kind)) addMms(ctx, cr, o);
+                            else if ("contact".equals(kind)) addContact(cr, o);
+                            else if ("call".equals(kind)) addCall(cr, o);
+                            else if ("event".equals(kind)) addEvent(cr, o);
                             else addSms(cr, o);
                             copied++;
                         } catch (Exception e) {
@@ -152,6 +172,76 @@ public class Import extends Instrumentation {
                 throw new Exception("Android ignored the " + what + " (it only accepts them from the default SMS app)");
         } finally {
             if (c != null) c.close();
+        }
+    }
+
+    static void addContact(ContentResolver cr, JSONObject o) throws Exception {
+        ArrayList<ContentProviderOperation> ops = new ArrayList<ContentProviderOperation>();
+        // As a sync adapter, so the marker that stops duplicates is kept. No account:
+        // a contact stored on the phone itself.
+        ops.add(ContentProviderOperation.newInsert(
+                Uri.parse("content://com.android.contacts/raw_contacts?caller_is_syncadapter=true"))
+            .withValue("sync1", o.getString("marker"))
+            .build());
+        JSONArray rows = o.getJSONArray("rows");
+        for (int i = 0; i < rows.length(); i++) {
+            ops.add(ContentProviderOperation.newInsert(Uri.parse("content://com.android.contacts/data"))
+                .withValueBackReference("raw_contact_id", 0)
+                .withValues(values(rows.getJSONObject(i), DATA))
+                .build());
+        }
+        ContentProviderResult[] r = cr.applyBatch("com.android.contacts", ops);
+        if (r.length != ops.size() || r[0].uri == null) throw new Exception("contact refused");
+    }
+
+    static void addCall(ContentResolver cr, JSONObject o) throws Exception {
+        if (cr.insert(Uri.parse("content://call_log/calls"), values(o, CALL)) == null)
+            throw new Exception("call refused");
+    }
+
+    long calendarId(ContentResolver cr) throws Exception {
+        if (calendar > 0) return calendar;
+        String where = "account_name=? AND account_type='LOCAL'";
+        Cursor c = cr.query(Uri.parse("content://com.android.calendar/calendars"), new String[] {"_id"}, where,
+            new String[] {CALENDAR}, "_id");
+        try {
+            if (c != null && c.moveToFirst()) return calendar = c.getLong(0);
+        } finally {
+            if (c != null) c.close();
+        }
+        ContentValues v = new ContentValues();
+        v.put("account_name", CALENDAR);
+        v.put("account_type", "LOCAL");
+        v.put("name", "From the old phone");
+        v.put("calendar_displayName", "From the old phone");
+        v.put("calendar_color", -12627531);
+        v.put("calendar_access_level", 700);
+        v.put("ownerAccount", CALENDAR);
+        v.put("visible", 1);
+        v.put("sync_events", 1);
+        Uri u = cr.insert(Uri.parse("content://com.android.calendar/calendars?caller_is_syncadapter=true"
+            + "&account_name=" + CALENDAR + "&account_type=LOCAL"), v);
+        if (u == null) throw new Exception("calendar refused");
+        return calendar = ContentUris.parseId(u);
+    }
+
+    void addEvent(ContentResolver cr, JSONObject o) throws Exception {
+        ContentValues v = values(o.getJSONObject("event"), EVENT);
+        v.put("calendar_id", calendarId(cr));
+        Uri event = cr.insert(Uri.parse("content://com.android.calendar/events"), v);
+        if (event == null) throw new Exception("event refused");
+        try {
+            long id = ContentUris.parseId(event);
+            JSONArray reminders = o.optJSONArray("reminders");
+            for (int i = 0; reminders != null && i < reminders.length(); i++) {
+                ContentValues r = values(reminders.getJSONObject(i), new String[] {"minutes", "method"});
+                r.put("event_id", id);
+                if (cr.insert(Uri.parse("content://com.android.calendar/reminders"), r) == null)
+                    throw new Exception("reminder refused");
+            }
+        } catch (Exception e) {
+            cr.delete(event, null, null); // no event without its reminders
+            throw e;
         }
     }
 

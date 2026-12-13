@@ -69,7 +69,7 @@ case $cmd in
         done < /phone/packages; exit 1 ;;
   uninstall) grep -q "^$args " /phone/packages || { echo "Failure [DELETE_FAILED_INTERNAL_ERROR]"; exit 1; }
              grep -v "^$args " /phone/packages > /phone/packages.new; mv /phone/packages.new /phone/packages
-             rm -rf "/storage/emulated/0/Android/data/$args"; echo Success ;;
+             rm -rf "/storage/emulated/0/Android/data/$args" "/phone/granted-$args"; echo Success ;;
   *) echo "pm: unsupported $cmd" >&2; exit 1 ;;
 esac
 """

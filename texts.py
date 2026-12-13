@@ -295,7 +295,10 @@ def restore(adb, serial, old, report=lambda s: None):
             + (f" Detail: {problems[0]}" if problems else "")
         )
     pending_file(serial).unlink(missing_ok=True)
-    report("Text messages: the new phone's own SMS app is the default again and the helper is removed.")
+    report(
+        "TRANSLTR's helper app is removed from the new phone"
+        + (", and its own SMS app is the default." if old else ".")
+    )
 
 
 def recover(adb, serial, report=lambda s: None):
@@ -315,10 +318,12 @@ def recover(adb, serial, report=lambda s: None):
 
 
 class Helper:
-    """`with Helper(adb, serial) as h:` — the helper is the default SMS app inside the block."""
+    """`with Helper(adb, serial) as h:` — TRANSLTR's helper app is installed, with permission
+    to add contacts, calls and calendar events, inside the block. With sms=True it is also
+    the default SMS app inside the block."""
 
-    def __init__(self, adb, serial, report=lambda s: None):
-        self.adb, self.serial, self.report = adb, serial, report
+    def __init__(self, adb, serial, report=lambda s: None, sms=True):
+        self.adb, self.serial, self.report, self.sms = adb, serial, report, sms
 
     def __enter__(self):
         adb, serial = self.adb, self.serial
@@ -330,10 +335,15 @@ class Helper:
         record.parent.mkdir(parents=True, exist_ok=True)
         record.write_text(json.dumps({"old": self.old}))
         try:
-            self.report("Text messages: installing TRANSLTR's message helper on the new phone for a moment…")
-            out = adb.run("install", "-r", str(HELPER), serial=serial, timeout=300)
+            self.report("Installing TRANSLTR's helper app on the new phone for a moment…")
+            # -g grants the permissions it asks for: contacts, call history, calendars.
+            out = adb.run("install", "-r", "-g", str(HELPER), serial=serial, timeout=300)
             if "Success" not in out.splitlines() or not installed(adb, serial):
-                raise MigrationError("The new phone wouldn't install TRANSLTR's message helper: " + out)
+                raise MigrationError("The new phone wouldn't install TRANSLTR's helper app: " + out)
+            if not self.sms:
+                self.info = instrument(adb, serial)
+                self.dir = self.info["dir"]
+                return self
             try:
                 adb.shell(serial, "cmd", "role", "add-role-holder", "--user", "0", ROLE, PACKAGE, timeout=60)
             except MigrationError as e:
@@ -387,6 +397,22 @@ class Helper:
         return False
 
 
+def deliver(adb, target, records, name, report=lambda s: None, sms=False):
+    """Have the helper add these records; {'copied', 'failed', 'problem'}."""
+    done = failed = 0
+    problem = None
+    with Helper(adb, target, report, sms=sms) as h:
+        if sms:
+            h.probe()
+        for n, data in enumerate(batches(records), 1):
+            r = h.add(f"batch-{n}.jsonl", data)
+            done += int(r.get("copied", 0))
+            failed += int(r.get("failed", 0))
+            problem = problem or r.get("problem")
+            report(f"{name}: {done} of {len(records)} added…")
+    return {"copied": done, "failed": failed, "problem": problem}
+
+
 def batches(records):
     batch, size = [], 0
     for r in records:
@@ -420,17 +446,12 @@ def copy_messages(adb, source, target, report=lambda s: None):
     found = sms + mms
     todo = [r for r in found if (sms_key(r) if r["kind"] == "sms" else mms_key(r["mms"])) not in existing]
     report(f"Text messages: {len(found)} on the old phone, {len(found) - len(todo)} already there.")
-    done = failed = 0
-    problem = None
-    if todo:
-        with Helper(adb, target, report) as h:
-            h.probe()
-            for n, data in enumerate(batches(todo), 1):
-                r = h.add(f"batch-{n}.jsonl", data)
-                done += int(r.get("copied", 0))
-                failed += int(r.get("failed", 0))
-                problem = problem or r.get("problem")
-                report(f"Text messages: {done} added so far…")
+    out = (
+        deliver(adb, target, todo, "Texts", report, sms=True)
+        if todo
+        else {"copied": 0, "failed": 0, "problem": None}
+    )
+    done, failed, problem = out["copied"], out["failed"], out["problem"]
     result = {"found": len(found), "copied": done, "already": len(found) - len(todo), "failed": failed}
     if missing:
         result["note"] = f"{missing} picture attachments couldn't be read on the old phone"
