@@ -10,7 +10,7 @@ Independent GPL-3.0-or-later local Linux application. Development build; not har
 
 ## Version and history
 
-Current version: **0.18.0**. The Git history reconstructs ten development snapshots from the original archives; those tags are not original historical commits or release certifications. Earlier backup directory names, journals, format identifiers and vault behaviour are intentionally unchanged. The new package conflicts with the former `android-migration` package; remove the old package before installing if your package manager asks. Keep your backup vault separately.
+Current version: **0.19.0**. The Git history reconstructs ten development snapshots from the original archives; those tags are not original historical commits or release certifications. Earlier backup directory names, journals, format identifiers and vault behaviour are intentionally unchanged. The new package conflicts with the former `android-migration` package; remove the old package before installing if your package manager asks. Keep your backup vault separately.
 
 See [CHANGELOG.md](CHANGELOG.md) for snapshot history and [CONTRIBUTING.md](CONTRIBUTING.md) for development and publication.
 
@@ -41,7 +41,7 @@ This protects stored backups while locked, not against a compromised or privileg
 
 ## Linux packages
 
-* Debian/Ubuntu: `sudo apt install ./transltr_0.18.0-1_all.deb` from the package directory. Tested package construction and extraction on Debian, not a clean dependency installation.
+* Debian/Ubuntu: `sudo apt install ./transltr_0.19.0-1_all.deb` from the package directory. Tested package construction and extraction on Debian, not a clean dependency installation.
 * Arch: extract the separate Arch build bundle, enter its directory and run `makepkg -si` as a normal user. The recipe declares dependencies and verifies the bundled source checksum. `makepkg` is unavailable in the development environment; this recipe has not been built by Arch's toolchain here.
 * Other Linux: extract source and run `python3 desktop.py` after installing Python 3.11+, GTK 4 with PyGObject, ADB, gocryptfs and FUSE. `sh packaging/install-tree.sh STAGING_ROOT` stages the application, launcher, desktop entry, icon and docs for your own packaging. Do not run it against the live filesystem root.
 
@@ -89,6 +89,26 @@ Under the file browser, **Also move** has tick boxes for **Contacts**, **Call hi
 * **Texts and picture messages (SMS and MMS)**, with their photos and group chats. Android only lets the default SMS app add messages, so the helper app is made the SMS app for the minute or so it takes, then puts your own SMS app back and uninstalls the helper. If the run is cut short, the next Transfer or `transltr-check` puts your SMS app back first. A text that arrives during that minute is kept; a picture message that arrives then may not be, so avoid sending yourself any while it runs. The helper's source is in `android/sms-helper`; `android/build-sms-helper.sh` rebuilds it.
 * **Apps**: every app on the old phone that the new one doesn't have is installed. Only the apps, not their data or sign-ins.
 * Phone makers can restrict what USB access may do. `transltr-check` shows what your old phone lets TRANSLTR read, and `transltr-check --exercise` rehearses the SMS app switch on the new phone, adding one test message and deleting it straight away. Anything blocked is reported at the end without stopping the rest.
+
+## TRANSCRIBR: back a phone up into one file
+
+**TRANSCRIBR: back up to a file…** opens a second window. It keeps a whole phone in one encrypted file on your computer or any drive, and restores any phone from it. No server, and no spare room needed on the phone.
+
+* **Back Up** stores everything in the phone's storage, contacts, call history, calendars, texts and picture messages, and your apps (the apps, not their data). Untick anything you don't want. The phone is only read.
+* **The file grows.** A later backup into the same file adds only what changed, as a new dated backup inside it. Any of them can be restored. Unchanged files are found by name, size and date, so a second backup doesn't re-read the whole phone.
+* **Restore…** puts a backup onto whichever phone is plugged in, including the one it came from after a reset. It only adds: nothing is replaced or removed, and running it twice adds nothing twice.
+* **Check backup** reads back every item in the newest backup and checks it against its fingerprint.
+* **One password** opens the file. It is asked for twice when the file is made and is never stored. If it is forgotten, nobody can open the backup.
+* The file is encrypted throughout, names included (AES-256-GCM, with the password stretched by scrypt). A backup that is cut short leaves the file exactly as it was.
+* While it works, files pass through a working folder inside TRANSLTR's unlocked vault, and are removed from it as they are stored or restored.
+
+### App data (experimental)
+
+Android lets only its own backup system read apps' private data. On iodéOS that is Seedvault. **App data…** points Seedvault at TRANSCRIBR through the USB cable: TRANSCRIBR runs a small server on the computer that only the cabled phone can reach, Seedvault backs up to it as if it were a cloud, and what it stores goes into your backup file at the next **Back Up**. Nothing goes over Wi-Fi and nothing is kept on the phone.
+
+Seedvault asks for an address, a user name, a password and shows its own 12 recovery words. Tap a box on the phone and press the matching button, and TRANSCRIBR types it; it can read the 12 words off the phone's screen and keeps them inside the backup file, so a restore can type them back.
+
+This part has only been tested against a stand-in for the phone. Seedvault's WebDAV support is itself marked beta, it may refuse an unencrypted address, and its screens may hide the words from being read. Some apps (Signal, most banking apps) refuse to be backed up by any means.
 
 ## Leaving Google: what a USB copy cannot move
 

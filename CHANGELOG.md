@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.19.0
+
+- New: **TRANSCRIBR**, in its own window. Back a phone up into one encrypted file; plug in any phone and restore it. The file grows: later backups add only what changed and every backup in it stays restorable. Covers files, contacts, call history, calendars, texts and picture messages, and apps.
+- Restore only adds, never replaces, and can be run again safely. A backup that is cut short leaves the file as it was.
+- Check backup reads everything back and verifies it.
+- Experimental: app data, by having Seedvault back up to TRANSCRIBR through the USB cable. TRANSCRIBR types the address, login and Seedvault's 12 words for you and keeps the words inside the backup file.
+- Needs the Python `cryptography` package (`python-cryptography` on Arch, `python3-cryptography` on Debian/Ubuntu).
+
+
 ## 0.18.0
 
 - Contacts, call history and calendars now really copy to a Fairphone 6 on Android 16. That phone lets USB debugging read them but not add them, so every contact failed and call history looked stuck (it tried each of 2,000 calls one by one, slowly, and each was refused). TRANSLTR's helper app now adds them, with the contacts, call log and calendar permissions granted while it's installed, hundreds at a time, with progress shown.

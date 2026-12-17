@@ -358,7 +358,7 @@ class App:
         window.set_icon_name("transltr")
         window.connect("close-request", self.on_close)
         header = Gtk.HeaderBar()
-        header.set_title_widget(label("TRANSLTR · v0.18.0", "heading", wrap=False))
+        header.set_title_widget(label("TRANSLTR · v0.19.0", "heading", wrap=False))
         window.set_titlebar(header)
         self.help_button = button("How to connect", lambda: inform(self.window, "Phone preparation", HELP))
         header.pack_end(self.help_button)
@@ -509,7 +509,11 @@ class App:
         self.checklist = button(
             "Leaving Google: checklist", lambda: inform(self.window, "Before you leave the S24", CHECKLIST)
         )
-        for w in (self.apps, self.structured, self.checklist):
+        # TRANSCRIBR: phone-to-file backups, in a window of its own.
+        self.transcribr = None
+        self.transcribr_busy = False
+        self.backups = button("TRANSCRIBR: back up to a file…", self.open_transcribr)
+        for w in (self.apps, self.structured, self.checklist, self.backups):
             more.append(w)
         spacer = Gtk.Box(hexpand=True)
         more.append(spacer)
@@ -645,7 +649,18 @@ class App:
 
     def ready_for(self, action):
         """Actions wait for a running transfer. A background phone check is read-only, so it never blocks."""
-        return not self.busy
+        return not self.busy and not self.transcribr_busy
+
+    def open_transcribr(self):
+        """Show the TRANSCRIBR window, making it the first time."""
+        if self.transcribr is None:
+            # Imported here because that module uses this one's dialogs and widgets.
+            from transcribr_window import TranscribrWindow
+
+            self.transcribr = TranscribrWindow(self)
+        else:
+            self.transcribr.refresh_phones()
+            self.transcribr.window.present()
 
     def pair(self):
         a, b = self.labels.get(self.source.get()), self.labels.get(self.target.get())
@@ -1695,7 +1710,7 @@ class App:
 
     def on_close(self, *_):
         """Returning True keeps the window open."""
-        if self.busy and not self.locked:
+        if (self.busy or self.transcribr_busy) and not self.locked:
             inform(self.window, "Still working", "Press Stop and wait for it to finish before closing.")
             return True
         if self.vault:
@@ -2034,7 +2049,7 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     path = setup_logging()
-    say(f"TRANSLTR 0.18.0 starting. Log: {path}")
+    say(f"TRANSLTR 0.19.0 starting. Log: {path}")
     GLib.set_prgname("transltr")
     application = Gtk.Application(application_id=APP_ID, flags=Gio.ApplicationFlags.NON_UNIQUE)
     state = {}

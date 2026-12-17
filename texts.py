@@ -426,13 +426,19 @@ def batches(records):
         yield b"".join(batch)
 
 
-def copy_messages(adb, source, target, report=lambda s: None):
+def read_messages(adb, source, report=lambda s: None):
+    """Every text and picture message on the phone: (helper records, attachments that couldn't be read)."""
     sms = read_sms(adb, source)
     try:
         mms, missing = read_mms(adb, source, report)
     except MigrationError as e:
         report(f"Text messages: picture messages can't be read on the old phone ({str(e).splitlines()[0]}).")
         mms, missing = [], 0
+    return sms + mms, missing
+
+
+def new_messages(adb, target, records):
+    """The messages the target phone doesn't already have."""
     existing = {
         sms_key(r) for r in query(adb, target, "content://sms", ["address", "date", "type", "body"]).values()
     }
@@ -442,19 +448,27 @@ def copy_messages(adb, source, target, report=lambda s: None):
             for r in query(adb, target, "content://mms", ["date", "msg_box", "m_id", "sub"]).values()
         }
     except MigrationError:
-        pass
-    found = sms + mms
-    todo = [r for r in found if (sms_key(r) if r["kind"] == "sms" else mms_key(r["mms"])) not in existing]
-    report(f"Text messages: {len(found)} on the old phone, {len(found) - len(todo)} already there.")
+        pass  # a phone that won't list picture messages: none are treated as present
+    return [r for r in records if (sms_key(r) if r["kind"] == "sms" else mms_key(r["mms"])) not in existing]
+
+
+def send_messages(adb, target, found, todo, missing, report=lambda s: None):
+    """Add `todo` through the helper (as the SMS app, briefly) and return the usual summary."""
     out = (
         deliver(adb, target, todo, "Texts", report, sms=True)
         if todo
         else {"copied": 0, "failed": 0, "problem": None}
     )
-    done, failed, problem = out["copied"], out["failed"], out["problem"]
-    result = {"found": len(found), "copied": done, "already": len(found) - len(todo), "failed": failed}
+    result = {"found": found, "copied": out["copied"], "already": found - len(todo), "failed": out["failed"]}
     if missing:
         result["note"] = f"{missing} picture attachments couldn't be read on the old phone"
-    if problem:
-        result["problem"] = problem
+    if out["problem"]:
+        result["problem"] = out["problem"]
     return result
+
+
+def copy_messages(adb, source, target, report=lambda s: None):
+    found, missing = read_messages(adb, source, report)
+    todo = new_messages(adb, target, found)
+    report(f"Text messages: {len(found)} on the old phone, {len(found) - len(todo)} already there.")
+    return send_messages(adb, target, len(found), todo, missing, report)

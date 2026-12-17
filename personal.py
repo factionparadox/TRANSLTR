@@ -120,68 +120,101 @@ def deliver(adb, target, records, name, report):
 # ---------------------------------------------------------------- contacts
 
 
-def copy_contacts(adb, source, target, report=lambda s: None):
+# Each kind of data has three steps, so that a phone-to-phone copy (TRANSLTR) and a
+# backup to a file restored later (TRANSCRIBR) share the same code:
+#   read_X(adb, source)          -> records ready for the helper app, read from a phone
+#   new_X(adb, target, records)  -> the records the target phone doesn't have yet
+#   deliver(...)                 -> the helper app adds them
+# Every record carries what is needed to recognise it again, so nothing is added twice.
+
+
+def _result(found, todo, out):
+    """The summary dict every copy returns: how many were found, added, already there, refused."""
+    result = {"found": found, "copied": out["copied"], "already": found - len(todo), "failed": out["failed"]}
+    if out.get("problem"):
+        result["problem"] = out["problem"]
+    return result
+
+
+def _send(adb, target, todo, name, report):
+    """Deliver `todo` through the helper app, or do nothing if there is nothing to add."""
+    return deliver(adb, target, todo, name, report) if todo else {"copied": 0, "failed": 0}
+
+
+def read_contacts(adb, source):
+    """Every contact on the phone, one record each, marked with where it came from."""
     data = query(adb, source, "content://com.android.contacts/data", CONTACT_COLUMNS, required=2)
     raw = {}
     for row in data.values():
+        # Group memberships and photos point at things that don't exist on another phone.
         if row.get("mimetype") in SKIP_MIMETYPES or not row.get("raw_contact_id"):
             continue
         raw.setdefault(row["raw_contact_id"], []).append(row)
+    return [
+        {
+            "kind": "contact",
+            # Stored in the contact's sync1 field on the new phone; that is how a
+            # second run recognises a contact it has already added.
+            "marker": f"transltr:{source}:{rid}",
+            "rows": [
+                typed({k: v for k, v in r.items() if k != "raw_contact_id"}, CONTACT_INTEGERS) for r in rows
+            ],
+        }
+        for rid, rows in raw.items()
+    ]
+
+
+def new_contacts(adb, target, records):
+    """The contacts whose marker isn't on the target phone yet."""
     present = {
         r.get("sync1")
         for r in query(
             adb, target, "content://com.android.contacts/raw_contacts", ["sync1"], "sync1 LIKE 'transltr:%'"
         ).values()
     }
-    todo = {rid: rows for rid, rows in raw.items() if f"transltr:{source}:{rid}" not in present}
-    report(f"Contacts: {len(raw)} on the old phone, {len(raw) - len(todo)} already copied.")
-    records = [
-        {
-            "kind": "contact",
-            "marker": f"transltr:{source}:{rid}",
-            "rows": [
-                typed({k: v for k, v in r.items() if k != "raw_contact_id"}, CONTACT_INTEGERS) for r in rows
-            ],
-        }
-        for rid, rows in todo.items()
-    ]
-    out = deliver(adb, target, records, "Contacts", report) if records else {"copied": 0, "failed": 0}
-    result = {
-        "found": len(raw),
-        "copied": out["copied"],
-        "already": len(raw) - len(todo),
-        "failed": out["failed"],
-    }
-    if out.get("problem"):
-        result["problem"] = out["problem"]
-    return result
+    return [r for r in records if r["marker"] not in present]
+
+
+def copy_contacts(adb, source, target, report=lambda s: None):
+    records = read_contacts(adb, source)
+    todo = new_contacts(adb, target, records)
+    report(f"Contacts: {len(records)} on the old phone, {len(records) - len(todo)} already copied.")
+    return _result(len(records), todo, _send(adb, target, todo, "Contacts", report))
 
 
 # ---------------------------------------------------------------- call history
 
 
-def copy_calls(adb, source, target, report=lambda s: None):
-    calls = list(query(adb, source, "content://call_log/calls", CALL_COLUMNS, required=4).values())
-    key = lambda r: (r.get("number"), r.get("date"), r.get("duration"), r.get("type"))
+def _call_key(r):
+    """Two call records are the same call if these four match (compared as text)."""
+    return tuple(
+        str(r.get(k)) if r.get(k) is not None else None for k in ("number", "date", "duration", "type")
+    )
+
+
+def read_calls(adb, source):
+    """The phone's call history as helper records."""
+    calls = query(adb, source, "content://call_log/calls", CALL_COLUMNS, required=4).values()
+    # new=0 so restored calls don't show up as freshly missed calls.
+    return [dict(typed(c, CALL_INTEGERS), kind="call", new=0) for c in calls]
+
+
+def new_calls(adb, target, records):
+    """The calls the target phone's history doesn't already hold."""
     existing = {
-        key(r)
+        _call_key(r)
         for r in query(
             adb, target, "content://call_log/calls", ["number", "date", "duration", "type"]
         ).values()
     }
-    todo = [c for c in calls if key(c) not in existing]
-    report(f"Call history: {len(calls)} calls on the old phone, {len(calls) - len(todo)} already there.")
-    records = [dict(typed(c, CALL_INTEGERS), kind="call", new=0) for c in todo]
-    out = deliver(adb, target, records, "Call history", report) if records else {"copied": 0, "failed": 0}
-    result = {
-        "found": len(calls),
-        "copied": out["copied"],
-        "already": len(calls) - len(todo),
-        "failed": out["failed"],
-    }
-    if out.get("problem"):
-        result["problem"] = out["problem"]
-    return result
+    return [r for r in records if _call_key(r) not in existing]
+
+
+def copy_calls(adb, source, target, report=lambda s: None):
+    records = read_calls(adb, source)
+    todo = new_calls(adb, target, records)
+    report(f"Call history: {len(records)} calls on the old phone, {len(records) - len(todo)} already there.")
+    return _result(len(records), todo, _send(adb, target, todo, "Call history", report))
 
 
 # ---------------------------------------------------------------- calendars
@@ -194,7 +227,8 @@ def local_calendar(adb, target):
     return min(found) if found else None
 
 
-def copy_calendars(adb, source, target, report=lambda s: None):
+def read_events(adb, source):
+    """Every calendar event on the phone (not deleted ones), with its reminders."""
     events = {
         i: e
         for i, e in query(
@@ -202,25 +236,13 @@ def copy_calendars(adb, source, target, report=lambda s: None):
         ).items()
         if e.get("deleted") in (None, "0") and e.get("dtstart")
     }
-    reminders = query(
-        adb, source, "content://com.android.calendar/reminders", ["event_id", "minutes", "method"]
-    )
-    calendar = local_calendar(adb, target)
-    present = set()
-    if calendar is not None:
-        present = {
-            e.get("uid2445")
-            for e in query(
-                adb, target, "content://com.android.calendar/events", ["uid2445"], f"calendar_id={calendar}"
-            ).values()
-        }
-    todo = {i: e for i, e in events.items() if f"transltr:{source}:{i}" not in present}
-    report(f"Calendars: {len(events)} events on the old phone, {len(events) - len(todo)} already copied.")
     by_event = {}
-    for r in reminders.values():
+    for r in query(
+        adb, source, "content://com.android.calendar/reminders", ["event_id", "minutes", "method"]
+    ).values():
         by_event.setdefault(int(r["event_id"]), []).append(r)
     records = []
-    for eid, e in todo.items():
+    for eid, e in events.items():
         values = {k: v for k, v in e.items() if k != "deleted"}
         if values.get("rrule") or values.get("rdate"):
             # Android wants a duration, not an end time, for repeating events.
@@ -238,22 +260,35 @@ def copy_calendars(adb, source, target, report=lambda s: None):
                 values["dtend"] = str(
                     int(values["dtstart"]) + (86400000 if values.get("allDay") == "1" else 3600000)
                 )
+        # uid2445 doubles as the marker that stops an event being added twice.
         values.update(uid2445=f"transltr:{source}:{eid}", eventTimezone=values.get("eventTimezone") or "UTC")
         reminders = [
             typed({"minutes": r["minutes"], "method": r["method"]}, {"minutes", "method"})
             for r in by_event.get(eid, [])
         ]
         records.append({"kind": "event", "event": typed(values, EVENT_INTEGERS), "reminders": reminders})
-    out = deliver(adb, target, records, "Calendars", report) if records else {"copied": 0, "failed": 0}
-    result = {
-        "found": len(events),
-        "copied": out["copied"],
-        "already": len(events) - len(todo),
-        "failed": out["failed"],
-    }
-    if out.get("problem"):
-        result["problem"] = out["problem"]
-    return result
+    return records
+
+
+def new_events(adb, target, records):
+    """The events not yet in the target phone's "From the old phone" calendar."""
+    calendar = local_calendar(adb, target)
+    present = set()
+    if calendar is not None:
+        present = {
+            e.get("uid2445")
+            for e in query(
+                adb, target, "content://com.android.calendar/events", ["uid2445"], f"calendar_id={calendar}"
+            ).values()
+        }
+    return [r for r in records if r["event"]["uid2445"] not in present]
+
+
+def copy_calendars(adb, source, target, report=lambda s: None):
+    records = read_events(adb, source)
+    todo = new_events(adb, target, records)
+    report(f"Calendars: {len(records)} events on the old phone, {len(records) - len(todo)} already copied.")
+    return _result(len(records), todo, _send(adb, target, todo, "Calendars", report))
 
 
 # ---------------------------------------------------------------- text messages
